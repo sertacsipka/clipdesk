@@ -61,7 +61,7 @@ Hepsi **Ayarlar > Kısayollar**'dan değiştirilebilir.
 ```bash
 python3 -m venv .venv
 .venv/bin/pip install --require-hashes -r requirements.lock
-.venv/bin/pip install pytest==8.4.2 pyinstaller==6.22.3
+.venv/bin/pip install "pytest>=9.0.3" pyinstaller==6.22.3   # Python 3.9'da: pytest==8.4.2
 .venv/bin/python -m clipdesk          # çalıştır
 .venv/bin/python -m pytest -q         # testler
 ```

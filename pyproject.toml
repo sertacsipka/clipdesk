@@ -5,7 +5,7 @@ description = "Pano geçmişi, yuvalar, hazır metinler, yapışkan notlar ve T�
 requires-python = ">=3.9"
 dependencies = [
     "PySide6-Essentials==6.10.3",
-    "cryptography==46.0.3",
+    "cryptography==51.0.1",
     "pyobjc-core==11.1; sys_platform == 'darwin'",
     "pyobjc-framework-Cocoa==11.1; sys_platform == 'darwin'",
     "pyobjc-framework-Quartz==11.1; sys_platform == 'darwin'",
@@ -15,7 +15,11 @@ dependencies = [
 # Not: Dağıtım için tam ve özet doğrulamalı liste requirements.lock dosyasındadır.
 
 [project.optional-dependencies]
-dev = ["pytest==8.4.2", "pyinstaller==6.22.3"]
+dev = [
+    "pytest==8.4.2; python_version < '3.10'",   # yalnızca yerel Python 3.9 geliştirme ortamı
+    "pytest==9.2.0; python_version >= '3.10'",  # 9.0.3 öncesinde tmpdir güvenlik açığı var
+    "pyinstaller==6.22.3",
+]
 
 [project.gui-scripts]
 clipdesk = "clipdesk.__main__:main"
