@@ -23,10 +23,10 @@ from pathlib import Path
 from typing import Dict, Iterable, List, Optional
 
 from . import paths
-from .models import ClipContent, ClipItem, Note, Slot, Snippet
+from .models import DEFAULT_COLUMNS, ClipContent, ClipItem, Note, NoteColumn, Slot, Snippet
 from .vault import Vault, VaultError
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 MAX_FORMATS_BYTES = 24 * 1024 * 1024     # bir kayıttaki ham biçimlerin toplam üst sınırı
 SLOT_UNDO_DEPTH = 10
 _IMAGE_NAME = re.compile(r"^[0-9a-f]{32}\.png$")
@@ -36,8 +36,17 @@ _ENC = {
     "clips": ("text", "html", "files_json", "source_app", "ocr_text"),
     "slots": ("text", "html", "files_json", "label"),
     "snippets": ("title", "text", "abbreviation", "folder", "html"),
-    "notes": ("title", "body"),
+    "notes": ("title", "body", "category", "tags"),
+    "note_columns": ("title",),
 }
+
+
+_I_FOLD = str.maketrans({"İ": "i", "I": "i", "ı": "i"})
+
+
+def fold(text: str) -> str:
+    """Aramada büyük/küçük harf ve Türkçe I/İ/ı/i farkını yok sayar ("iş" → "İŞ"yi de bulur)."""
+    return (text or "").translate(_I_FOLD).casefold()
 
 
 def _hash_payload(c: ClipContent, image_bytes: bytes = b"") -> bytes:
@@ -71,6 +80,8 @@ class Storage:
         self.key_mismatch = self._check_key()
         if self.v and not self.key_mismatch and self.get_meta("encrypted") != "1":
             self.encrypt_existing()
+        if not self.key_mismatch:
+            self.ensure_default_columns()
 
     # ------------------------------------------------------------------ şema
     def _migrate(self) -> None:
@@ -168,6 +179,25 @@ class Storage:
                 " created_at REAL NOT NULL)")
             self.db.execute("CREATE INDEX IF NOT EXISTS idx_slot_history ON slot_history(number, id)")
             self.db.execute("PRAGMA user_version=4")
+            self.db.commit()
+        if version < 5:
+            # 5: Kanban not panosu (sütunlar, sıra, öncelik, kategori, etiket, katlanmış not)
+            def add5(col, decl):
+                cols = {r[1] for r in self.db.execute("PRAGMA table_info(notes)")}
+                if cols and col not in cols:
+                    self.db.execute(f"ALTER TABLE notes ADD COLUMN {col} {decl}")
+            add5("column_id", "INTEGER NOT NULL DEFAULT 0")
+            add5("sort_order", "INTEGER NOT NULL DEFAULT 0")
+            add5("priority", "INTEGER NOT NULL DEFAULT 1")
+            add5("category", "TEXT NOT NULL DEFAULT ''")
+            add5("tags", "TEXT NOT NULL DEFAULT ''")
+            add5("shaded", "INTEGER NOT NULL DEFAULT 0")
+            self.db.execute(
+                "CREATE TABLE IF NOT EXISTS note_columns (id INTEGER PRIMARY KEY AUTOINCREMENT,"
+                " title TEXT NOT NULL DEFAULT '', color TEXT NOT NULL DEFAULT '#4C6FFF',"
+                " wip_limit INTEGER NOT NULL DEFAULT 0, sort_order INTEGER NOT NULL DEFAULT 0,"
+                " is_done INTEGER NOT NULL DEFAULT 0)")
+            self.db.execute("PRAGMA user_version=5")
             self.db.commit()
 
     def get_meta(self, key: str) -> str:
@@ -411,12 +441,12 @@ class Storage:
         sql += " ORDER BY pinned DESC, last_used_at DESC"
         if not query:
             return [self._row_clip(r) for r in self.db.execute(sql + " LIMIT ?", (limit,))]
-        q = query.casefold()
+        q = fold(query)
         out = []
         for r in self.db.execute(sql):
             item = self._row_clip(r)
             hay = "\n".join((item.content.text, "\n".join(item.content.files), item.source_app, item.ocr_text))
-            if q in hay.casefold():
+            if q in fold(hay):
                 out.append(item)
                 if len(out) >= limit:
                     break
@@ -564,8 +594,8 @@ class Storage:
                        formats=self._unpack_formats(r["formats"]) if "formats" in r.keys() else {}) for r in rows]
         out.sort(key=lambda s: (s.sort_order, s.title.casefold()))
         if query:
-            q = query.casefold()
-            out = [s for s in out if q in s.title.casefold() or q in s.text.casefold() or q in s.abbreviation.casefold()]
+            q = fold(query)
+            out = [s for s in out if q in fold(s.title) or q in fold(s.text) or q in fold(s.abbreviation)]
         return out
 
     def save_snippet(self, s: Snippet) -> int:
@@ -603,22 +633,117 @@ class Storage:
 
     # ------------------------------------------------------------------ notlar
     _NOTE_COLS = ("title", "body", "color", "x", "y", "w", "h", "on_top", "is_open",
-                  "remind_at", "reminded", "archived", "repeat")
+                  "remind_at", "reminded", "archived", "repeat", "column_id", "sort_order", "priority",
+                  "category", "tags", "shaded")
+    _NOTE_ENC = ("title", "body", "category", "tags")
 
     def _row_note(self, r: sqlite3.Row) -> Note:
+        k = r.keys()
         return Note(id=r["id"], title=self._d(r["title"]), body=self._d(r["body"]), color=r["color"], x=r["x"],
                     y=r["y"], w=r["w"], h=r["h"], on_top=bool(r["on_top"]), is_open=bool(r["is_open"]),
                     remind_at=r["remind_at"], reminded=bool(r["reminded"]), archived=bool(r["archived"]),
-                    repeat=r["repeat"] if "repeat" in r.keys() else "",
-                    created_at=r["created_at"], updated_at=r["updated_at"])
+                    repeat=r["repeat"] if "repeat" in k else "",
+                    created_at=r["created_at"], updated_at=r["updated_at"],
+                    column_id=r["column_id"] if "column_id" in k else 0,
+                    sort_order=r["sort_order"] if "sort_order" in k else 0,
+                    priority=r["priority"] if "priority" in k else 1,
+                    category=self._d(r["category"]) if "category" in k else "",
+                    tags=self._d(r["tags"]) if "tags" in k else "",
+                    shaded=bool(r["shaded"]) if "shaded" in k else False)
 
     def list_notes(self, archived: bool = False, query: str = "") -> List[Note]:
-        rows = self.db.execute("SELECT * FROM notes WHERE archived=? ORDER BY updated_at DESC", (int(archived),))
+        rows = self.db.execute("SELECT * FROM notes WHERE archived=? ORDER BY sort_order, updated_at DESC",
+                               (int(archived),))
         notes = [self._row_note(r) for r in rows]
         if query:
-            q = query.casefold()
-            notes = [n for n in notes if q in n.title.casefold() or q in n.body.casefold()]
+            q = fold(query)
+            notes = [n for n in notes if q in fold(n.title) or q in fold(n.body)
+                     or q in fold(n.category) or q in fold(n.tags)]
         return notes
+
+    def update_note(self, note_id: int, **fields) -> None:
+        """Yalnız verilen alanları yazar (açık not penceresi ile pano birbirinin değişikliğini ezmesin)."""
+        cols = [c for c in fields if c in self._NOTE_COLS]
+        if not cols:
+            return
+        vals = []
+        for c in cols:
+            v = fields[c]
+            if isinstance(v, bool):
+                v = int(v)
+            if c in self._NOTE_ENC:
+                v = self._e(v or "")
+            vals.append(v)
+        sets = ", ".join(f"{c}=?" for c in cols)
+        self.db.execute(f"UPDATE notes SET {sets}, updated_at=? WHERE id=?", (*vals, time.time(), note_id))
+        self.db.commit()
+
+    # ------------------------------------------------------------- Kanban sütunları
+    def ensure_default_columns(self) -> None:
+        if self.db.execute("SELECT COUNT(*) FROM note_columns").fetchone()[0]:
+            return
+        for i, (title, color, done) in enumerate(DEFAULT_COLUMNS, start=1):
+            self.db.execute("INSERT INTO note_columns (title, color, sort_order, is_done) VALUES (?, ?, ?, ?)",
+                            (self._e(title), color, i, int(done)))
+        first = self.db.execute("SELECT MIN(id) FROM note_columns").fetchone()[0]
+        self.db.execute("UPDATE notes SET column_id=? WHERE column_id=0", (first,))
+        self.db.commit()
+
+    def list_columns(self) -> List[NoteColumn]:
+        rows = self.db.execute("SELECT * FROM note_columns ORDER BY sort_order, id").fetchall()
+        return [NoteColumn(id=r["id"], title=self._d(r["title"]), color=r["color"], wip_limit=r["wip_limit"],
+                           sort_order=r["sort_order"], is_done=bool(r["is_done"])) for r in rows]
+
+    def save_column(self, c: NoteColumn) -> int:
+        if c.id:
+            self.db.execute("UPDATE note_columns SET title=?, color=?, wip_limit=?, sort_order=?, is_done=? WHERE id=?",
+                            (self._e(c.title), c.color, max(0, c.wip_limit), c.sort_order, int(c.is_done), c.id))
+            self.db.commit()
+            return c.id
+        if not c.sort_order:
+            c.sort_order = (self.db.execute("SELECT COALESCE(MAX(sort_order), 0) FROM note_columns").fetchone()[0]) + 1
+        cur = self.db.execute("INSERT INTO note_columns (title, color, wip_limit, sort_order, is_done)"
+                              " VALUES (?, ?, ?, ?, ?)",
+                              (self._e(c.title), c.color, max(0, c.wip_limit), c.sort_order, int(c.is_done)))
+        self.db.commit()
+        c.id = cur.lastrowid
+        return c.id
+
+    def delete_column(self, column_id: int) -> bool:
+        """Sütunu siler; içindeki notlar ilk sütuna taşınır. Son sütun silinemez."""
+        cols = self.list_columns()
+        if len(cols) <= 1:
+            return False
+        target = next(c.id for c in cols if c.id != column_id)
+        self.db.execute("UPDATE notes SET column_id=? WHERE column_id=?", (target, column_id))
+        self.db.execute("DELETE FROM note_columns WHERE id=?", (column_id,))
+        self.db.commit()
+        return True
+
+    def reorder_columns(self, ids: List[int]) -> None:
+        for i, cid in enumerate(ids, start=1):
+            self.db.execute("UPDATE note_columns SET sort_order=? WHERE id=?", (i, cid))
+        self.db.commit()
+
+    def column_of(self, note: Note) -> Optional[NoteColumn]:
+        cols = self.list_columns()
+        return next((c for c in cols if c.id == note.column_id), cols[0] if cols else None)
+
+    def done_column(self) -> Optional[NoteColumn]:
+        return next((c for c in self.list_columns() if c.is_done), None)
+
+    def move_note(self, note_id: int, column_id: int, index: int = -1) -> None:
+        """Notu sütuna taşır ve sütun içinde index sırasına koyar (-1 = sona)."""
+        ids = [r[0] for r in self.db.execute(
+            "SELECT id FROM notes WHERE column_id=? AND archived=0 AND id<>? ORDER BY sort_order, updated_at DESC",
+            (column_id, note_id))]
+        if index < 0 or index > len(ids):
+            index = len(ids)
+        ids.insert(index, note_id)
+        self.db.execute("UPDATE notes SET column_id=? WHERE id=?", (column_id, note_id))
+        for i, nid in enumerate(ids, start=1):
+            self.db.execute("UPDATE notes SET sort_order=? WHERE id=?", (i, nid))
+        self.db.commit()
 
     def get_note(self, note_id: int) -> Optional[Note]:
         r = self.db.execute("SELECT * FROM notes WHERE id=?", (note_id,)).fetchone()
@@ -627,9 +752,18 @@ class Storage:
     def save_note(self, n: Note) -> int:
         now = time.time()
         n.updated_at = now
+        if not n.id:
+            cols = self.list_columns()
+            if cols and not any(c.id == n.column_id for c in cols):
+                n.column_id = cols[0].id
+            if not n.sort_order:      # yeni kart sütunun en üstüne
+                n.sort_order = (self.db.execute("SELECT COALESCE(MIN(sort_order), 1) FROM notes WHERE column_id=?",
+                                                (n.column_id,)).fetchone()[0]) - 1
         values = [getattr(n, c) for c in self._NOTE_COLS]
         values = [int(v) if isinstance(v, bool) else v for v in values]
-        values[0], values[1] = self._e(values[0]), self._e(values[1])
+        for i, c in enumerate(self._NOTE_COLS):
+            if c in self._NOTE_ENC:
+                values[i] = self._e(values[i] or "")
         if n.id:
             sets = ", ".join(f"{c}=?" for c in self._NOTE_COLS)
             self.db.execute(f"UPDATE notes SET {sets}, updated_at=? WHERE id=?", (*values, now, n.id))

@@ -289,6 +289,14 @@ class MacPlatform(Platform):
         if self._prev_app is not None:
             self._prev_app.activateWithOptions_(AppKit.NSApplicationActivateIgnoringOtherApps)
 
+    def play_alert(self) -> None:
+        if HAVE_PYOBJC:
+            snd = AppKit.NSSound.soundNamed_("Glass")
+            if snd is not None:
+                snd.play()
+                return
+        super().play_alert()
+
     def we_are_foreground(self) -> bool:
         if not HAVE_PYOBJC:
             return True

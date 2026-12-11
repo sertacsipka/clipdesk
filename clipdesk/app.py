@@ -108,6 +108,7 @@ class Controller(QObject):
         self.engine = LiveEngine(snippet_lookup=self._snippet_lookup)
         self._snippet_index = {}
         self._snippet_by_abbr = {}
+        self.alarm_cards: Dict[int, object] = {}
         self._last_expansion = None
         self._live_app = None
         self._live_excluded = False
@@ -995,21 +996,162 @@ class Controller(QObject):
     def _check_reminders(self):
         for n in self.storage.due_reminders():
             if n.repeat:
-                n.remind_at = actions.next_occurrence(n.remind_at, n.repeat, time.time())
-                n.reminded = False
+                nxt = actions.next_occurrence(n.remind_at, n.repeat, time.time())
+                self.storage.update_note(n.id, remind_at=nxt, reminded=False)
             else:
-                n.reminded = True
+                self.storage.update_note(n.id, reminded=True)
+            self.fire_alarm(n.id)
+        self.signals.notes_changed.emit()
+
+    def fire_alarm(self, note_id: int):
+        """Sesli uyarı + sistem bildirimi + öne çıkan uyarı kartı (erteleme, aç, tamamlandı)."""
+        from .ui.alarm_card import AlarmCard
+        n = self.storage.get_note(note_id)
+        if n is None:
+            return
+        title = n.title or n.body.strip().split("\n", 1)[0][:60] or "Hatırlatma"
+        body = n.body.strip()[:140] or "Notun için hatırlatma zamanı geldi"
+        try:
+            self.platform.play_alert()
+        except Exception:
+            log.debug("Uyarı sesi çalınamadı", exc_info=True)
+        if hasattr(self, "tray") and QSystemTrayIcon.supportsMessages():
+            self.tray.showMessage(f"⏰ {title}", body, icons.app_icon(), 8000)
+        old = self.alarm_cards.pop(note_id, None)
+        if old is not None:
+            old.close()
+        card = AlarmCard(self, n)
+        card.closed.connect(lambda nid=note_id: self.alarm_cards.pop(nid, None))
+        self.alarm_cards[note_id] = card
+        self._stack_alarm_cards()
+        card.show()
+
+    def _stack_alarm_cards(self):
+        screen = QGuiApplication.primaryScreen().availableGeometry()
+        y = screen.bottom() - 12
+        for card in list(self.alarm_cards.values()):
+            card.adjustSize()
+            y -= card.height()
+            card.move(screen.right() - card.width() - 12, max(screen.top(), y))
+            y -= 8
+
+    def snooze_note(self, note_id: int, seconds: int):
+        n = self.storage.get_note(note_id)
+        if n is None:
+            return
+        if n.repeat:
+            # Tekrarlayan alarmın takvimi kaymasın: erteleme yalnız bu oturumda tutulur
+            QTimer.singleShot(seconds * 1000, lambda: self.fire_alarm(note_id))
+        else:
+            self.storage.update_note(note_id, remind_at=time.time() + seconds, reminded=False)
+            self.signals.notes_changed.emit()
+        mins = seconds // 60
+        self.toast(f"⏰ {mins // 60} saat sonra yeniden hatırlatılacak" if mins >= 60 and mins % 60 == 0
+                   else f"⏰ {mins} dk sonra yeniden hatırlatılacak")
+
+    def complete_note(self, note_id: int):
+        n = self.storage.get_note(note_id)
+        if n is None:
+            return
+        done = self.storage.done_column()
+        if done is not None:
+            self.storage.move_note(note_id, done.id, 0)
+        if not n.repeat:
+            self.storage.update_note(note_id, remind_at=0, reminded=False)
+        card = self.alarm_cards.pop(note_id, None)
+        if card is not None:
+            card.close()
+        self.signals.notes_changed.emit()
+        self.toast("✓ Tamamlandı")
+
+    def update_note(self, note_id: int, **fields):
+        self.storage.update_note(note_id, **fields)
+        self.signals.notes_changed.emit()
+
+    def move_note(self, note_id: int, column_id: int, index: int = -1):
+        self.storage.move_note(note_id, column_id, index)
+        self.signals.notes_changed.emit()
+
+    def edit_note(self, note_id: Optional[int], column_id: int = 0, parent=None):
+        """Kart düzenleme penceresi; note_id None ise yeni not (verilen sütuna)."""
+        from .ui.note_dialogs import NoteEditDialog
+        note = self.storage.get_note(note_id) if note_id else Note(id=None, column_id=column_id)
+        if note is None:
+            return
+        cats = {n.category for n in self.storage.list_notes() if n.category}
+        dlg = NoteEditDialog(note, cats, parent, new=note_id is None)
+        if not dlg.exec():
+            return
+        n = dlg.apply()
+        if not (n.title.strip() or n.body.strip()) and note_id is None:
+            self.toast("Boş not eklenmedi", "warn")
+            return
+        if note_id is None:
             self.storage.save_note(n)
-            title = n.title or "Hatırlatma"
-            body = n.body.strip()[:140] or "Notun için hatırlatma zamanı geldi"
-            if QSystemTrayIcon.supportsMessages():
-                self.tray.showMessage(title, body, icons.app_icon(), 8000)
-            self.toast(f"⏰ {title}", "spark", 6000)
+        else:
+            self.storage.update_note(n.id, title=n.title, body=n.body, color=n.color, priority=n.priority,
+                                     category=n.category, tags=n.tags, remind_at=n.remind_at, repeat=n.repeat,
+                                     reminded=n.reminded)
+        self.signals.notes_changed.emit()
+        if dlg.popout:
             self.open_note(n.id)
-            if n.id in self.note_windows:
-                win = self.note_windows[n.id]
-                win.note.reminded, win.note.remind_at = n.reminded, n.remind_at
-                win.apply_color()
+
+    def set_note_alarm(self, note_id: int, parent=None):
+        from .ui.note_dialogs import ReminderPicker
+        n = self.storage.get_note(note_id)
+        if n is None:
+            return
+        d = ReminderPicker(n.remind_at, parent, n.repeat)
+        if d.exec():
+            self.storage.update_note(note_id, remind_at=d.value(),
+                                     repeat="" if d.remove else d.repeat.currentData(), reminded=False)
+            self.signals.notes_changed.emit()
+            if not d.remove:
+                self.toast("Alarm kuruldu")
+
+    # ---- masaüstü notlarını düzenleme
+    def _open_note_windows(self):
+        return [w for w in self.note_windows.values() if w.isVisible()]
+
+    def cascade_notes(self):
+        wins = self._open_note_windows()
+        if not wins:
+            self.toast("Masaüstünde açık not yok")
+            return
+        geo = QGuiApplication.primaryScreen().availableGeometry()
+        x, y = geo.left() + 40, geo.top() + 40
+        for w in wins:
+            w.set_shaded(False)
+            if y + w.height() > geo.bottom():
+                x, y = x + 60, geo.top() + 40
+            w.move(x, y)
+            w.raise_()
+            w.save()
+            x, y = x + 32, y + 32
+
+    def tile_notes_right(self):
+        wins = self._open_note_windows()
+        if not wins:
+            self.toast("Masaüstünde açık not yok")
+            return
+        geo = QGuiApplication.primaryScreen().availableGeometry()
+        total = sum(w.height() for w in wins) + 8 * len(wins)
+        shade = total > geo.height()                  # sığmıyorsa tek satıra katla
+        y = geo.top() + 8
+        for w in wins:
+            w.set_shaded(shade)
+            w.move(geo.right() - w.width() - 8, y)
+            w.raise_()
+            w.save()
+            y += w.height() + 4
+
+    def collect_notes(self):
+        wins = self._open_note_windows()
+        for w in wins:
+            w.close()
+        self.signals.notes_changed.emit()
+        if wins:
+            self.toast(f"{len(wins)} masaüstü notu panoya toplandı")
 
     # ================================================================ panel
     def show_panel(self, page: Optional[str] = None):
@@ -1171,6 +1313,9 @@ class Controller(QObject):
         if win is not None:
             win.deleted = True
             win.close()
+        card = self.alarm_cards.pop(note_id, None)
+        if card is not None:
+            card.close()
         self.storage.delete_note(note_id)
         self.signals.notes_changed.emit()
         self.toast("Not silindi")
@@ -1184,10 +1329,7 @@ class Controller(QObject):
         if archived and win is not None:
             win.archive()
             return
-        note.archived = archived
-        if archived:
-            note.is_open = False
-        self.storage.save_note(note)
+        self.storage.update_note(note_id, archived=archived, is_open=False if archived else note.is_open)
         self.signals.notes_changed.emit()
         self.toast("Not arşivlendi" if archived else "Not arşivden çıkarıldı")
 

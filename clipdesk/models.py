@@ -78,7 +78,24 @@ NOTE_COLORS = {
     "sky": ("#D6ECFF", "#0B3A66"),
     "mint": ("#D4F5E4", "#0B5130"),
     "slate": ("#E4E7EC", "#252B36"),
+    "lime": ("#E9F5C9", "#3A5200"),
 }
+NOTE_COLOR_NAMES = {"sun": "Sarı", "peach": "Şeftali", "rose": "Pembe", "lilac": "Lila", "sky": "Mavi",
+                    "mint": "Nane", "slate": "Gri", "lime": "Fıstık"}
+PRIORITIES = {0: "Düşük", 1: "Normal", 2: "Yüksek", 3: "Kritik"}
+PRIORITY_COLORS = {0: "#8A94A6", 1: "#4C6FFF", 2: "#F08C00", 3: "#E03131"}
+DEFAULT_COLUMNS = [("Yapılacaklar", "#4C6FFF", False), ("Devam Edenler", "#F08C00", False),
+                   ("Acil", "#E03131", False), ("Tamamlandı", "#2F9E44", True)]
+
+
+@dataclass
+class NoteColumn:
+    id: Optional[int]
+    title: str = ""
+    color: str = "#4C6FFF"
+    wip_limit: int = 0            # 0 = sınırsız
+    sort_order: int = 0
+    is_done: bool = False         # bu sütundaki kartlar tamamlanmış sayılır (üstü çizili, soluk)
 
 
 @dataclass
@@ -99,3 +116,12 @@ class Note:
     archived: bool = False
     created_at: float = field(default_factory=time.time)
     updated_at: float = field(default_factory=time.time)
+    column_id: int = 0            # Kanban sütunu (0 = ilk sütun)
+    sort_order: int = 0           # sütun içindeki sıra
+    priority: int = 1             # 0 Düşük · 1 Normal · 2 Yüksek · 3 Kritik
+    category: str = ""
+    tags: str = ""                # "#iş #acil" biçiminde, boşlukla ayrılmış
+    shaded: bool = False          # masaüstü notu tek satıra katlanmış
+
+    def tag_list(self) -> List[str]:
+        return [t if t.startswith("#") else "#" + t for t in self.tags.replace(",", " ").split() if t.strip("#")]

@@ -438,6 +438,13 @@ class WindowsPlatform(Platform):
         except Exception:
             log.debug("Pencere öne getirilemedi", exc_info=True)
 
+    def play_alert(self) -> None:
+        import winsound
+        try:
+            winsound.PlaySound("SystemNotification", winsound.SND_ALIAS | winsound.SND_ASYNC | winsound.SND_NODEFAULT)
+        except RuntimeError:
+            winsound.MessageBeep(winsound.MB_ICONEXCLAMATION)
+
     def we_are_foreground(self) -> bool:
         hwnd = user32.GetForegroundWindow()
         if not hwnd:

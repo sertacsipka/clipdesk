@@ -54,7 +54,8 @@ def test_migration_from_v3_keeps_data(tmp_path):
         ALTER TABLE snippets DROP COLUMN formats; DROP TABLE slot_history; PRAGMA user_version=3;""")
     con.close()
     s = Storage(db, tmp_path / "img")
-    assert s.db.execute("PRAGMA user_version").fetchone()[0] == 4
+    from clipdesk.storage import SCHEMA_VERSION
+    assert s.db.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
     assert s.list_clips()[0].content.text == "eski kayıt"
     assert s.get_slot(1).content.text == "yuva" and not s.get_slot(1).pinned
     assert s.list_snippets()[0].text == "metin"

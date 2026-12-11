@@ -86,6 +86,11 @@ class Platform:
     def restore_foreground(self) -> None:
         pass
 
+    def play_alert(self) -> None:
+        """Alarm sesi (sistemin bildirim sesi)."""
+        from PySide6.QtWidgets import QApplication
+        QApplication.beep()
+
     def activate_window(self, widget) -> None:
         """Pencereyi öne getirip klavye odağını verir (Windows'ta ön plan kilidine takılmadan)."""
         widget.raise_()

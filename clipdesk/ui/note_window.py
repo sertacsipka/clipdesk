@@ -3,46 +3,13 @@ from __future__ import annotations
 
 import time
 
-from PySide6.QtCore import QDateTime, QPoint, QRectF, Qt, QTimer, Signal
+from PySide6.QtCore import QPoint, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QGuiApplication, QPainter
-from PySide6.QtWidgets import (QDateTimeEdit, QDialog, QDialogButtonBox, QLineEdit, QMenu, QPlainTextEdit,
-                               QSizeGrip, QToolButton, QWidget)
+from PySide6.QtWidgets import QLineEdit, QMenu, QPlainTextEdit, QSizeGrip, QToolButton, QWidget
 
 from ..models import NOTE_COLORS, Note
 from . import icons
 from .widgets import SpellHighlighter, add_shadow, hbox, label, vbox
-
-
-class ReminderDialog(QDialog):
-    def __init__(self, current: float, parent=None, repeat: str = ""):
-        super().__init__(parent)
-        self.setWindowTitle("Hatırlatıcı")
-        self.edit = QDateTimeEdit()
-        self.edit.setCalendarPopup(True)
-        self.edit.setDisplayFormat("dd.MM.yyyy  HH:mm")
-        start = QDateTime.fromSecsSinceEpoch(int(current)) if current else QDateTime.currentDateTime().addSecs(3600)
-        self.edit.setDateTime(start)
-        self.edit.setMinimumDateTime(QDateTime.currentDateTime())
-        from PySide6.QtWidgets import QComboBox
-        from ..actions import REPEATS
-        self.repeat = QComboBox()
-        for key, name in REPEATS.items():
-            self.repeat.addItem(name, key)
-        self.repeat.setCurrentIndex(max(0, self.repeat.findData(repeat)))
-        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
-        buttons.button(QDialogButtonBox.Ok).setText("Kur")
-        buttons.button(QDialogButtonBox.Cancel).setText("Vazgeç")
-        self.remove = False
-        clear = buttons.addButton("Kaldır", QDialogButtonBox.DestructiveRole)
-        clear.clicked.connect(self._remove)
-        buttons.accepted.connect(self.accept)
-        buttons.rejected.connect(self.reject)
-        self.setLayout(vbox(label("Ne zaman hatırlatılsın?"), self.edit, label("Tekrar"), self.repeat, buttons,
-                            spacing=10, margins=(18, 18, 18, 18)))
-
-    def _remove(self):
-        self.remove = True
-        self.accept()
 
 
 class NoteWindow(QWidget):
@@ -80,19 +47,33 @@ class NoteWindow(QWidget):
         self.btn_bell = self._tool("bell", "Hatırlatıcı", self.set_reminder)
         self.btn_check = self._tool("check", "Yapılacak kutusu ekle (satır başına ☐; tıklayınca işaretlenir)",
                                     self.toggle_checkbox)
+        self.btn_check.setText("☐")
         self.btn_more = self._tool("archive", "Arşivle", self.archive)
+        self.btn_done = self._tool("check", "Tamamlandı (Tamamlandı sütununa taşı)",
+                                   lambda: self.ctl.complete_note(self.note.id))
+        self.btn_done.setText("✓")
+        self.btn_shade = QToolButton()
+        self.btn_shade.setText("▴")
+        self.btn_shade.setToolTip("Tek satıra katla / aç (başlığa çift tıklamak da olur)")
+        self.btn_shade.setAccessibleName("Katla")
+        self.btn_shade.setCursor(Qt.PointingHandCursor)
+        self.btn_shade.clicked.connect(lambda: self.set_shaded(not self.note.shaded, save=True))
         self.btn_delete = self._tool("trash", "Kalıcı olarak sil", lambda: self.ctl.delete_note(self.note.id, self))
         self.deleted = False
         self.btn_close = self._tool("close", "Kapat (not saklanır)", self.close)
         self.grip = QSizeGrip(self)
         self.reminder_label = label("")
+        self.body_box = QWidget()
+        self.body_box.setLayout(vbox(self.body, margins=(10, 0, 10, 0)))
+        self.foot_box = QWidget()
+        self.foot_box.setLayout(hbox(self.reminder_label, None, self.btn_done, self.btn_check, self.btn_more,
+                                     self.btn_delete, self.grip, spacing=0, margins=(16, 0, 4, 4)))
         self.setLayout(vbox(
-            hbox(self.title, self.btn_check, self.btn_pin, self.btn_color, self.btn_bell, self.btn_more, self.btn_delete,
-                 self.btn_close,
+            hbox(self.title, self.btn_shade, self.btn_pin, self.btn_color, self.btn_bell, self.btn_close,
                  spacing=0, margins=(14, 10, 8, 0)),
-            vbox(self.body, margins=(10, 0, 10, 0)),
-            hbox(self.reminder_label, None, self.grip, margins=(16, 0, 4, 4)),
+            self.body_box, self.foot_box,
             spacing=4, margins=(10, 10, 10, 12)))
+        self.title.installEventFilter(self)
         self.apply_color()
         from .widgets import label_icon_buttons
         label_icon_buttons(self)
@@ -105,6 +86,10 @@ class NoteWindow(QWidget):
             geo = QGuiApplication.primaryScreen().availableGeometry()
             self.move(geo.center() - QPoint(note.w // 2, note.h // 2))
         add_shadow(self, blur=30, alpha=70, dy=8)
+        self._normal_h = note.h
+        if note.shaded:
+            self.set_shaded(True)
+        ctl.signals.notes_changed.connect(self.refresh_from_storage)
 
     @staticmethod
     def _on_screen(x: int, y: int) -> bool:
@@ -127,8 +112,10 @@ class NoteWindow(QWidget):
             f" selection-background-color: rgba(0,0,0,0.18); selection-color: {fg}; }}"
             f" QToolButton {{ border-radius: 7px; padding: 4px; }} QToolButton:hover {{ background: rgba(0,0,0,0.08); }}"
             f" QLabel {{ color: {fg}; font-size: 11px; }}")
-        for b in (self.btn_check, self.btn_pin, self.btn_color, self.btn_bell, self.btn_more, self.btn_delete,
-                  self.btn_close):
+        for b in (self.btn_shade, self.btn_done, self.btn_check):
+            b.setStyleSheet(f"QToolButton {{ color: {self._muted(fg, bg)}; font-size: 14px; font-weight: 700; }}"
+                            f" QToolButton:hover {{ color: {fg}; }}")
+        for b in (self.btn_pin, self.btn_color, self.btn_bell, self.btn_more, self.btn_delete, self.btn_close):
             name = b.property("icon_name")
             active = (name == "pin" and self.note.on_top) or (name == "bell" and self.note.remind_at and not self.note.reminded)
             b.setIcon(icons.icon(name, fg if active else self._muted(fg, bg), 16))
@@ -178,27 +165,85 @@ class NoteWindow(QWidget):
         self._save_timer.start()
 
     def save(self):
+        """Yalnız bu pencerenin sahip olduğu alanları yazar (sütun, öncelik vb. panoda değişebilir)."""
         if self.deleted:
             return
         n = self.note
         n.title = self.title.text()[:200]
         n.body = self.body.toPlainText()
         n.x, n.y = self.x(), self.y()
-        n.w, n.h = self.width(), self.height()
-        self.ctl.storage.save_note(n)
-        self.ctl.signals.notes_changed.emit()
+        n.w = self.width()
+        n.h = self._normal_h if n.shaded else self.height()
+        self._saving = True
+        try:
+            self.ctl.storage.update_note(n.id, title=n.title, body=n.body, x=n.x, y=n.y, w=n.w, h=n.h,
+                                         shaded=n.shaded)
+            self.ctl.signals.notes_changed.emit()
+        finally:
+            self._saving = False
+
+    def refresh_from_storage(self):
+        """Panoda yapılan değişiklikleri (renk, alarm, başlık…) açık pencereye yansıtır."""
+        if self.deleted or getattr(self, "_saving", False):
+            return
+        fresh = self.ctl.storage.get_note(self.note.id)
+        if fresh is None or fresh.archived:
+            self.deleted = fresh is None
+            self.close()
+            return
+        changed_look = (fresh.color, fresh.on_top, fresh.remind_at, fresh.reminded, fresh.repeat) != \
+            (self.note.color, self.note.on_top, self.note.remind_at, self.note.reminded, self.note.repeat)
+        for attr in ("color", "remind_at", "reminded", "repeat", "priority", "category", "tags", "column_id"):
+            setattr(self.note, attr, getattr(fresh, attr))
+        if not self.title.hasFocus() and fresh.title != self.title.text():
+            self.title.blockSignals(True)
+            self.title.setText(fresh.title)
+            self.title.blockSignals(False)
+            self.note.title = fresh.title
+        if not self.body.hasFocus() and fresh.body != self.body.toPlainText():
+            self.body.blockSignals(True)
+            self.body.setPlainText(fresh.body)
+            self.body.blockSignals(False)
+            self.note.body = fresh.body
+        if fresh.on_top != self.note.on_top:
+            self.note.on_top = fresh.on_top
+            self.setWindowFlag(Qt.WindowStaysOnTopHint, fresh.on_top)
+            self.show()
+        if changed_look:
+            self.apply_color()
+
+    def set_shaded(self, on: bool, save: bool = False):
+        """Notu yalnız başlık çubuğu kalacak şekilde katlar (perde) ya da açar."""
+        if on == self.note.shaded and (on == (not self.body_box.isVisible())):
+            return
+        if on:
+            if not self.note.shaded:
+                self._normal_h = self.height()
+            self.body_box.hide()
+            self.foot_box.hide()
+            self.setMinimumSize(220, 0)
+            self.resize(self.width(), 74)
+            self.btn_shade.setText("▾")
+        else:
+            self.body_box.show()
+            self.foot_box.show()
+            self.setMinimumSize(220, 180)
+            self.resize(self.width(), max(180, self._normal_h))
+            self.btn_shade.setText("▴")
+        self.note.shaded = on
+        if save:
+            self.save()
 
     def toggle_on_top(self):
         self.note.on_top = not self.note.on_top
         self.setWindowFlag(Qt.WindowStaysOnTopHint, self.note.on_top)
         self.show()
         self.apply_color()
-        self.save()
+        self.ctl.storage.update_note(self.note.id, on_top=self.note.on_top)
 
     def choose_color(self):
         m = QMenu(self)
-        names = {"sun": "Sarı", "peach": "Şeftali", "rose": "Pembe", "lilac": "Lila", "sky": "Mavi",
-                 "mint": "Nane", "slate": "Gri"}
+        from ..models import NOTE_COLOR_NAMES as names
         from PySide6.QtGui import QIcon, QPixmap
         for key, (bg, _fg) in NOTE_COLORS.items():
             pm = QPixmap(16, 16)
@@ -210,22 +255,22 @@ class NoteWindow(QWidget):
     def _set_color(self, key: str):
         self.note.color = key
         self.apply_color()
-        self.save()
+        self.ctl.storage.update_note(self.note.id, color=key)
+        self.ctl.signals.notes_changed.emit()
 
     def set_reminder(self):
-        dlg = ReminderDialog(self.note.remind_at, self, self.note.repeat)
+        from .note_dialogs import ReminderPicker
+        dlg = ReminderPicker(self.note.remind_at, self, self.note.repeat)
         if dlg.exec():
-            if dlg.remove:
-                self.note.remind_at = 0
-                self.note.repeat = ""
-            else:
-                self.note.remind_at = float(dlg.edit.dateTime().toSecsSinceEpoch())
-                self.note.repeat = dlg.repeat.currentData()
+            self.note.remind_at = dlg.value()
+            self.note.repeat = "" if dlg.remove else dlg.repeat.currentData()
             self.note.reminded = False
             self.apply_color()
-            self.save()
+            self.ctl.storage.update_note(self.note.id, remind_at=self.note.remind_at, repeat=self.note.repeat,
+                                         reminded=False)
+            self.ctl.signals.notes_changed.emit()
             if self.note.remind_at:
-                self.ctl.toast("Hatırlatıcı kuruldu")
+                self.ctl.toast("Alarm kuruldu")
 
     # yapılacaklar kutuları: "☐ " / "☑ " satır başında
     BOX_OPEN, BOX_DONE = "☐ ", "☑ "
@@ -248,6 +293,9 @@ class NoteWindow(QWidget):
 
     def eventFilter(self, obj, ev):
         from PySide6.QtCore import QEvent
+        if obj is self.title and ev.type() == QEvent.MouseButtonDblClick:
+            self.set_shaded(not self.note.shaded, save=True)
+            return True
         if obj is self.body.viewport() and ev.type() == QEvent.MouseButtonPress and ev.button() == Qt.LeftButton:
             cur = self.body.cursorForPosition(ev.position().toPoint())
             line = cur.block().text()
@@ -259,17 +307,24 @@ class NoteWindow(QWidget):
         return super().eventFilter(obj, ev)
 
     def archive(self):
-        self.note.archived = True
-        self.note.is_open = False
         self.save()
+        self.deleted = True               # kapanırken yeniden yazma
+        self.ctl.storage.update_note(self.note.id, archived=True, is_open=False)
         self.ctl.toast("Not arşivlendi")
         self.close()
+        self.ctl.signals.notes_changed.emit()
 
     def closeEvent(self, e):
         if self._save_timer.isActive():
             self._save_timer.stop()
+        try:
+            self.ctl.signals.notes_changed.disconnect(self.refresh_from_storage)
+        except (RuntimeError, TypeError):
+            pass
         if not self.deleted:
-            self.note.is_open = False if not getattr(self.ctl, "quitting", False) else self.note.is_open
             self.save()
+            if not getattr(self.ctl, "quitting", False):
+                self.ctl.storage.update_note(self.note.id, is_open=False)
+                self.ctl.signals.notes_changed.emit()
         self.closed.emit(self.note.id)
         super().closeEvent(e)
