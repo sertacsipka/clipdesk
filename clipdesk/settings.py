@@ -27,6 +27,7 @@ def default_hotkeys() -> Dict[str, str]:
         "paste_next": "Meta+Ctrl+B" if IS_MAC else "Ctrl+Alt+Shift+B",
         "selection_actions": "Ctrl+Shift+Space",
         "ocr": "Ctrl+Alt+Shift+O",
+        "screenshot": "Ctrl+Alt+Shift+S",
         "new_note": "Ctrl+Alt+Shift+N",
     }
     for i in range(1, 10):

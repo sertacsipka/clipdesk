@@ -96,7 +96,9 @@ class SlotCard(Card):
             b.setEnabled(not empty)
         is_text = not empty and slot.content.kind not in (KIND_IMAGE, KIND_FILES)
         self.btn_plain.setEnabled(is_text)
-        self.btn_more.setEnabled(is_text)
+        self.btn_more.setEnabled(is_text or (not empty and slot.content.kind == KIND_IMAGE))
+        self.btn_more.setToolTip("Dönüştür (BÜYÜK HARF, yazımı düzelt, boşlukları temizle…)" if is_text
+                                 else "Görsel: metni oku (OCR), masaüstüne PNG kaydet")
         self.btn_undo.setEnabled(slot.can_undo)
         self.btn_pin.blockSignals(True)
         self.btn_pin.setChecked(slot.pinned)
@@ -121,6 +123,13 @@ class SlotCard(Card):
     def transform_menu(self):
         from PySide6.QtWidgets import QMenu
         m = QMenu(self)
+        slot = self.ctl.storage.get_slot(self.number)
+        if slot.content.kind == KIND_IMAGE:
+            if self.ctl.platform.supports_ocr:
+                m.addAction("Metni oku (OCR)", lambda: self.ctl.ocr_stored_image(slot.content.image_path))
+            m.addAction("Masaüstüne PNG kaydet", lambda: self._to_desktop(slot))
+            m.exec(self.btn_more.mapToGlobal(self.btn_more.rect().bottomLeft()))
+            return
         group = None
         for a in actions.ACTIONS:
             if a.group != group and group is not None:
@@ -128,6 +137,12 @@ class SlotCard(Card):
             group = a.group
             m.addAction(a.title, lambda act=a: self.transform(act))
         m.exec(self.btn_more.mapToGlobal(self.btn_more.rect().bottomLeft()))
+
+    def _to_desktop(self, slot):
+        png = self.ctl.storage.image_bytes(slot.content.image_path)
+        if png:
+            path = self.ctl.save_png_to_desktop(png)
+            self.ctl.toast(f"Masaüstüne kaydedildi: {path.name}")
 
     def transform(self, act):
         slot = self.ctl.storage.get_slot(self.number)

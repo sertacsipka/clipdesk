@@ -18,6 +18,7 @@ MAIN_HOTKEYS = [
     ("panel", "Paneli aç", "Geçmiş, yuvalar ve notların olduğu bu pencere"),
     ("selection_actions", "Seçili metin işlemleri", "Seçili metni düzelt, çevir, dönüştür ya da yuvaya kaydet"),
     ("ocr", "Ekrandan metin oku", "Ekranın bir bölümünü seç; içindeki yazı panoya gelir"),
+    ("screenshot", "Ekran görüntüsü al", "Kırp; panoya, ilk boş yuvaya, masaüstüne PNG ya da metin olarak al"),
     ("new_note", "Yeni not", "Masaüstünde yeni bir yapışkan not açar"),
     ("paste_plain", "Düz metin olarak yapıştır", "Panodakini biçimsiz, yalnızca metin olarak yapıştırır"),
     ("paste_next", "Sıradakini yapıştır", "Geçmişte seçip “Sırayla yapıştır” dediğin öğeleri tek tek yapıştırır"),
@@ -227,6 +228,8 @@ class SettingsPage(QWidget):
         self.t_on_top.toggled.connect(lambda v: self.ctl.set_panel_on_top(v))
         self.t_keep_open = Toggle(s.keep_panel_open_after_paste)
         self.t_keep_open.toggled.connect(lambda v: self._set("keep_panel_open_after_paste", v))
+        self.t_midclick = Toggle(s.middle_click_menu_enabled)
+        self.t_midclick.toggled.connect(self._midclick_toggled)
         self.t_single = Toggle(s.snippet_single_click_paste)
         self.t_single.toggled.connect(lambda v: self._set("snippet_single_click_paste", v))
         lay.addWidget(self._section("tools", "Pencere ve yapıştırma", [
@@ -237,7 +240,10 @@ class SettingsPage(QWidget):
             self._row("Yapıştırınca panel açık kalsın", "Hazır metin, yuva ya da geçmişten tek tıkla yapıştırınca panel "
                       "kapanmaz; Windows'ta panele tıklamak yazdığın uygulamanın odağını çalmaz.", self.t_keep_open),
             self._row("Hazır metinde tek tık yapıştırır", "Kapalıyken tıklamak metni düzenlemek için açar.",
-                      self.t_single)]))
+                      self.t_single),
+            self._row("Tekere çift tık: ekran görüntüsü menüsü", "Fare tekerine (orta tuş) hızlıca iki kez basınca "
+                      "imlecin yanında ekran görüntüsü ve metin okuma menüsü açılır. Yalnız fare tıklamaları izlenir.",
+                      self.t_midclick)]))
 
         btn_data = QPushButton(icons.icon("folder", p.text), "  Veri klasörünü aç")
         btn_data.clicked.connect(self.ctl.open_data_folder)
@@ -332,6 +338,10 @@ class SettingsPage(QWidget):
         cb.setCurrentIndex(max(0, idx))
         cb.setFixedWidth(190)
         return cb
+
+    def _midclick_toggled(self, v: bool):
+        self._set("middle_click_menu_enabled", v)
+        self.ctl.refresh_mouse_watcher()
 
     def _selbubble_toggled(self, v: bool):
         self._set("selection_bubble_enabled", v)

@@ -10,7 +10,7 @@ import uuid
 from pathlib import Path
 from typing import Callable, Dict, List, Optional
 
-from PySide6.QtCore import QObject, QPoint, QRunnable, Qt, QThreadPool, QTimer, QUrl, Signal
+from PySide6.QtCore import QMimeData, QObject, QPoint, QRunnable, Qt, QThreadPool, QTimer, QUrl, Signal
 from PySide6.QtGui import QCursor, QDesktopServices, QGuiApplication
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import QApplication, QMenu, QMessageBox, QSystemTrayIcon
@@ -867,7 +867,112 @@ class Controller(QObject):
         self.paste_content(ClipContent(kind=KIND_TEXT, text=fixed), refocus=True, backup=backup, restore=True)
 
     def _on_middle_double(self, pos):
-        pass          # 5. aşama: ekran görüntüsü ve OCR hızlı menüsü
+        """Fare tekerine çift tık: ekran görüntüsü ve OCR hızlı menüsü (imlecin olduğu yerde)."""
+        if not self.settings.middle_click_menu_enabled:
+            return
+        self.capture_menu(pos)
+
+    # ================================================================ ekran görüntüsü
+    def capture_menu(self, pos=None):
+        p = theme.current()
+        m = QMenu()
+        m.addAction(icons.icon("scan", p.accent), "Ekran görüntüsü al…  (kırp, sonra hedef seç)",
+                    lambda: self.start_capture(None))
+        m.addSeparator()
+        m.addAction(icons.icon("copy", p.text), "Kırp → panoya kopyala", lambda: self.start_capture("copy"))
+        m.addAction(icons.icon("slots", p.text), "Kırp → ilk boş yuvaya", lambda: self.start_capture("slot"))
+        m.addAction(icons.icon("folder", p.text), "Kırp → masaüstüne PNG", lambda: self.start_capture("desktop"))
+        m.addAction(icons.icon("text", p.text), "Kırp → metni oku (OCR)", lambda: self.start_capture("ocr"))
+        images = [sl for sl in self.storage.list_slots() if sl.content.kind == KIND_IMAGE]
+        if images and self.platform.supports_ocr:
+            sub = m.addMenu(icons.icon("slots", p.text), "Yuvadaki görselin metnini oku")
+            for sl in images:
+                sub.addAction(f"{sl.number}. {sl.label or 'yuva'}",
+                              lambda path=sl.content.image_path: self.ocr_stored_image(path))
+        self._capture_menu_ref = m
+        m.exec(pos if pos is not None else QCursor.pos())
+
+    def start_capture(self, target: Optional[str] = None):
+        """Bütün ekranlarda kırpma katmanı açar. target: copy | slot | desktop | ocr | None (sonra sor)."""
+        if not self.platform.screen_capture_granted(prompt=True):
+            self.toast("Ekran görüntüsü için Sistem Ayarları > Gizlilik ve Güvenlik > Ekran Kaydı'nda ClipDesk'e "
+                       "izin ver.", "warn", 6000)
+            self.platform.open_privacy_settings("screen")
+            return
+        if target == "ocr" and not self.platform.supports_ocr:
+            self.toast("Bu sistemde ekrandan metin okuma desteklenmiyor", "warn")
+            return
+
+        def got(img):
+            self._snip = None
+            if target:
+                self.capture_to(img, target)
+            else:
+                self._ask_capture_target(img)
+
+        def open_snip():
+            self._activate_self()
+            self._snip = SnipSession(got)
+
+        if self.panel and self.panel.isVisible():
+            self.panel.hide()
+            QTimer.singleShot(250, open_snip)
+        else:
+            open_snip()
+
+    def _ask_capture_target(self, img):
+        from .ui.capture_ui import CaptureActions
+        bar = CaptureActions()
+        bar.chosen.connect(lambda key: self.capture_to(img, key))
+        bar.cancelled.connect(lambda: self.platform.restore_foreground())
+        self._capture_bar = bar
+        bar.popup(QCursor.pos())
+
+    def capture_to(self, img, target: str):
+        from .clipboard import image_to_png
+        if img is None or img.isNull():
+            return
+        if target == "ocr":
+            self._ocr_image(img)
+            return
+        png = image_to_png(img)        # kayıpsız, tam çözünürlük
+        label = f"Görsel {img.width()}×{img.height()}"
+        if target == "copy":
+            mime = QMimeData()
+            mime.setImageData(img)
+            self.watcher.set_clipboard(mime)
+            store_capture(self.storage, ClipContent(kind=KIND_IMAGE, text=label), png, APP_NAME)
+            self.signals.history_changed.emit()
+            self.toast("Ekran görüntüsü panoya kopyalandı")
+        elif target == "slot":
+            free = next((sl.number for sl in self.storage.list_slots() if sl.content.is_empty() and not sl.pinned), None)
+            if free is None:
+                self.toast("Boş yuva yok; bir yuvayı boşalt ya da başka bir hedef seç", "warn", 4000)
+                return
+            name = self.storage.save_image(png)
+            self.storage.set_slot(free, ClipContent(kind=KIND_IMAGE, text=label, image_path=name))
+            self.signals.slots_changed.emit()
+            self.toast(f"Ekran görüntüsü {free}. yuvaya kaydedildi")
+        elif target == "desktop":
+            path = self.save_png_to_desktop(png)
+            if path:
+                self.toast(f"Masaüstüne kaydedildi: {path.name}")
+        self.platform.restore_foreground()
+
+    @staticmethod
+    def save_png_to_desktop(png: bytes) -> Optional[Path]:
+        from PySide6.QtCore import QStandardPaths
+        desk = Path(QStandardPaths.writableLocation(QStandardPaths.DesktopLocation) or Path.home() / "Desktop")
+        desk.mkdir(parents=True, exist_ok=True)
+        stamp = time.strftime("%Y-%m-%d %H.%M.%S")
+        path = desk / f"ClipDesk {stamp}.png"
+        n = 2
+        while path.exists():
+            path = desk / f"ClipDesk {stamp} ({n}).png"
+            n += 1
+        with open(path, "xb") as fh:          # var olan bir dosyanın üzerine asla yazma
+            fh.write(png)
+        return path
 
     # ================================================================ seçili metin işlemleri
     def selection_actions(self):
@@ -1515,7 +1620,7 @@ class Controller(QObject):
         if not self.platform.supports_hotkeys:
             return []
         handlers = {"panel": self.toggle_panel, "selection_actions": self.selection_actions,
-                    "ocr": self.start_ocr, "new_note": self.new_note,
+                    "ocr": self.start_ocr, "screenshot": lambda: self.start_capture(None), "new_note": self.new_note,
                     "paste_plain": self.paste_plain_clipboard, "paste_next": self.paste_next}
         for i in range(1, 10):
             handlers[f"slot_paste_{i}"] = (lambda n=i: self.paste_slot(n))
@@ -1542,6 +1647,7 @@ class Controller(QObject):
         self.act_panel = m.addAction(icons.icon("history", p.text), "Paneli aç", self.show_panel)
         self.act_note = m.addAction(icons.icon("notes", p.text), "Yeni not", lambda: self.new_note())
         self.act_ocr = m.addAction(icons.icon("scan", p.text), "Ekrandan metin oku", self.start_ocr)
+        self.act_shot = m.addAction(icons.icon("copy", p.text), "Ekran görüntüsü al…", lambda: self.start_capture(None))
         m.addSeparator()
         self.act_pause = m.addAction(icons.icon("pause", p.text), "Geçmişi duraklat")
         self.act_pause.setCheckable(True)
@@ -1563,6 +1669,7 @@ class Controller(QObject):
         self.act_panel.setText(f"Paneli aç\t{hotkey_label(hk.get('panel', ''))}")
         self.act_note.setText(f"Yeni not\t{hotkey_label(hk.get('new_note', ''))}")
         self.act_ocr.setText(f"Ekrandan metin oku\t{hotkey_label(hk.get('ocr', ''))}")
+        self.act_shot.setText(f"Ekran görüntüsü al…\t{hotkey_label(hk.get('screenshot', ''))}")
 
     def _tray_live_toggled(self, on: bool):
         if not self.set_live_typing(on):
