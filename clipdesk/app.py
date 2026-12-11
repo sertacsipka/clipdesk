@@ -109,6 +109,11 @@ class Controller(QObject):
         self._snippet_index = {}
         self._snippet_by_abbr = {}
         self.alarm_cards: Dict[int, object] = {}
+        self.main_bubble = None
+        self.notes_bubble = None
+        self.notes_tray = None
+        self._topmost_timer = None
+        self._topmost_suspended = False
         self._last_expansion = None
         self._live_app = None
         self._live_excluded = False
@@ -1161,14 +1166,171 @@ class Controller(QObject):
             self.panel.setWindowIcon(icons.app_icon())
         if not self.panel.isVisible():
             self.platform.remember_foreground()
+        if self.main_bubble is not None:
+            self.main_bubble.hide()
+        if page == "notes" and self.notes_bubble is not None:
+            self.notes_bubble.hide()
         self._activate_self()
         self.panel.open_centered(page)
+        self._guard_topmost()
 
     def toggle_panel(self):
-        if self.panel and self.panel.isVisible() and self.panel.isActiveWindow():
-            self.panel.hide_panel()
+        """Kısayol: panel açıksa küçült (baloncuk/tepsi), değilse geri aç."""
+        p = self.panel
+        if p and p.isVisible() and (p.isActiveWindow() or self.settings.panel_on_top):
+            self.minimize_panel()
         else:
             self.show_panel()
+
+    # ================================================================ küçültme: baloncuklar ve tepsi
+    def minimize_panel(self):
+        if self.panel and self.panel.isVisible():
+            self.panel.hide_panel()
+        if self.settings.bubble_enabled:
+            self._main_bubble().show()
+        else:
+            self.toast(f"{APP_NAME} sistem tepsisinde · {hotkey_label(self.settings.hotkeys.get('panel', ''))} ile aç")
+
+    def _main_bubble(self):
+        from .ui.bubble import Bubble
+        if self.main_bubble is None:
+            b = Bubble(icons.app_icon(), theme.current().accent, f"{APP_NAME} · tıkla: aç · ✕: tepsiye indir",
+                       f"{APP_NAME} baloncuğu")
+            b.activated.connect(lambda: self.show_panel())
+            b.dismissed.connect(self._main_bubble_dismissed)
+            b.moved.connect(lambda x, y: self._save_bubble_pos("bubble", x, y))
+            b.menu_requested.connect(lambda pos: self._bubble_menu(pos, notes=False))
+            b.place(self.settings.bubble_x, self.settings.bubble_y)
+            self.main_bubble = b
+        return self.main_bubble
+
+    def _main_bubble_dismissed(self):
+        self.main_bubble.hide()
+        self.toast(f"{APP_NAME} sistem tepsisine (gizli simgeler) indi")
+
+    def minimize_notes(self):
+        """Notlar modülünü ayrı baloncuğa (alarm/not sayaçlı) küçültür."""
+        if self.panel and self.panel.isVisible():
+            self.panel.hide_panel()
+        if self.notes_tray is not None:
+            self.notes_tray.hide()
+        b = self._notes_bubble()
+        self._update_notes_badge()
+        b.show()
+
+    def _notes_bubble(self):
+        from .ui.bubble import Bubble
+        if self.notes_bubble is None:
+            b = Bubble(icons.icon("notes", "#FFFFFF", 28), "#2F9E44", "Notlar · tıkla: aç · ✕: tepsiye indir",
+                       "Notlar baloncuğu")
+            b.activated.connect(lambda: self.show_panel("notes"))
+            b.dismissed.connect(self._notes_to_tray)
+            b.moved.connect(lambda x, y: self._save_bubble_pos("notes_bubble", x, y))
+            b.menu_requested.connect(lambda pos: self._bubble_menu(pos, notes=True))
+            b.place(self.settings.notes_bubble_x, self.settings.notes_bubble_y, default_corner="below")
+            self.notes_bubble = b
+            self.signals.notes_changed.connect(self._update_notes_badge)
+        return self.notes_bubble
+
+    def _notes_to_tray(self):
+        """Notlar baloncuğunu gizleyip tepside ayrı, yeşil 'Notlar' simgesi gösterir."""
+        if self.notes_bubble is not None:
+            self.notes_bubble.hide()
+        if self.notes_tray is None:
+            p = theme.current()
+            t = QSystemTrayIcon(icons.notes_tray_icon(), self)
+            m = QMenu()
+            m.addAction(icons.icon("notes", p.text), "Notları aç", lambda: self.show_panel("notes"))
+            m.addAction(icons.icon("plus", p.text), "Yeni not", lambda: self.new_note())
+            m.addAction("Baloncuk olarak göster", self.minimize_notes)
+            m.addSeparator()
+            m.addAction("Notlar simgesini gizle", lambda: self.notes_tray.hide())
+            t.setContextMenu(m)
+            self._notes_tray_menu = m
+            t.activated.connect(lambda r: self.show_panel("notes")
+                                if r in (QSystemTrayIcon.Trigger, QSystemTrayIcon.DoubleClick) else None)
+            self.notes_tray = t
+            self.signals.notes_changed.connect(self._update_notes_badge)
+        self._update_notes_badge()
+        self.notes_tray.show()
+
+    def _update_notes_badge(self):
+        notes = self.storage.list_notes()
+        done = self.storage.done_column()
+        alarms = sum(1 for n in notes if n.remind_at and not n.reminded)
+        active = sum(1 for n in notes if not done or n.column_id != done.id)
+        badge = f"⏰{alarms}" if alarms else (str(active) if active else "")
+        if self.notes_bubble is not None:
+            self.notes_bubble.set_badge(badge)
+            self.notes_bubble.setToolTip(f"Notlar · {active} etkin not, {alarms} alarm · tıkla: aç · ✕: tepsiye indir")
+        if self.notes_tray is not None:
+            self.notes_tray.setToolTip(f"ClipDesk Notlar · {active} etkin not, {alarms} alarm")
+
+    def _bubble_menu(self, pos, notes: bool):
+        p = theme.current()
+        m = QMenu()
+        if notes:
+            m.addAction(icons.icon("notes", p.text), "Notları aç", lambda: self.show_panel("notes"))
+            m.addAction(icons.icon("plus", p.text), "Yeni not", lambda: self.new_note())
+            m.addAction("Tepsiye indir", self._notes_to_tray)
+        else:
+            m.addAction(icons.icon("history", p.text), "Paneli aç", lambda: self.show_panel())
+            m.addAction(icons.icon("notes", p.text), "Notlar baloncuğu", self.minimize_notes)
+            m.addAction("Tepsiye indir", self._main_bubble_dismissed)
+        self._bubble_menu_ref = m
+        m.exec(pos)
+
+    def _save_bubble_pos(self, key: str, x: int, y: int):
+        setattr(self.settings, f"{key}_x", x)
+        setattr(self.settings, f"{key}_y", y)
+        self.save_settings()
+
+    # ================================================================ her zaman üstte
+    def set_panel_on_top(self, on: bool):
+        self.settings.panel_on_top = on
+        self.save_settings()
+        if self.panel is not None:
+            self._topmost_suspended = False
+            self.platform.set_topmost(self.panel, on)
+            self.panel.update_pin()
+            t = getattr(self.panel.pages.get("settings"), "t_on_top", None)
+            if t is not None and t.isChecked() != on:
+                t.blockSignals(True)
+                t.setChecked(on)
+                t.blockSignals(False)
+        self._guard_topmost()
+
+    def _guard_topmost(self):
+        """Windows: panel üstteyken bir sistem/izin penceresi (Ayarlar, kimlik bilgisi, dosya iletişim kutusu…)
+        öne gelince 'her zaman üstte'yi geçici bırak; pencere gidince geri al."""
+        if self.platform.name != "windows":
+            return
+        if self._topmost_timer is None:
+            self._topmost_timer = QTimer(self, interval=500, timeout=self._topmost_tick)
+        if self.settings.panel_on_top and self.panel is not None and self.panel.isVisible():
+            self._topmost_timer.start()
+        else:
+            self._topmost_timer.stop()
+            self._topmost_suspended = False
+
+    def _topmost_tick(self):
+        if not (self.panel and self.panel.isVisible() and self.settings.panel_on_top):
+            self._topmost_timer.stop()
+            self._topmost_suspended = False
+            return
+        prompt = self.platform.foreground_is_system_prompt()
+        if prompt and not self._topmost_suspended:
+            self._topmost_suspended = True
+            self.platform.set_topmost(self.panel, False)
+            for w in self.note_windows.values():
+                if w.isVisible() and w.note.on_top:
+                    self.platform.set_topmost(w, False)
+        elif not prompt and self._topmost_suspended:
+            self._topmost_suspended = False
+            self.platform.set_topmost(self.panel, True)
+            for w in self.note_windows.values():
+                if w.isVisible() and w.note.on_top:
+                    self.platform.set_topmost(w, True)
 
     def save_as_snippet(self, content):
         """content: düz metin ya da (biçimi korunacak) ClipContent."""

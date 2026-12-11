@@ -4,7 +4,7 @@ from __future__ import annotations
 from functools import lru_cache
 
 from PySide6.QtCore import QByteArray, QRectF, Qt
-from PySide6.QtGui import QIcon, QImage, QPainter, QPixmap
+from PySide6.QtGui import QColor, QIcon, QImage, QPainter, QPixmap
 from PySide6.QtSvg import QSvgRenderer
 
 _P = {
@@ -16,6 +16,8 @@ _P = {
     "tools": '<path d="M15 4l5 5M4 20l9.5-9.5"/><path d="M14.5 5.5l4 4-2 2-4-4z"/><path d="M6 3v3M4.5 4.5h3M19 15v3M17.5 16.5h3"/>',
     "settings": '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.6 1.6 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.6 1.6 0 0 0-1.8-.3 1.6 1.6 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.6 1.6 0 0 0-1-1.5 1.6 1.6 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.6 1.6 0 0 0 .3-1.8 1.6 1.6 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.6 1.6 0 0 0 1.5-1 1.6 1.6 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.6 1.6 0 0 0 1.8.3H9a1.6 1.6 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.6 1.6 0 0 0 1 1.5 1.6 1.6 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.6 1.6 0 0 0-.3 1.8V9a1.6 1.6 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.6 1.6 0 0 0-1.5 1z"/>',
     "search": '<circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/>',
+    "minus": '<path d="M6 12h12"/>',
+    "bubble": '<circle cx="12" cy="12" r="7"/>',
     "pin": '<path d="M9 4h6l-1 5 3 3v2H7v-2l3-3z"/><path d="M12 14v6"/>',
     "trash": '<path d="M4 7h16M10 11v6M14 11v6"/><path d="M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3"/>',
     "copy": '<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/>',
@@ -123,4 +125,21 @@ def tray_icon(dark_menu_bar: bool = False, mac_template: bool = False) -> QIcon:
         ic.addPixmap(QPixmap.fromImage(img))
     if mac_template:
         ic.setIsMask(True)
+    return ic
+
+
+def notes_tray_icon() -> QIcon:
+    """Tepsideki ayrı 'Notlar' simgesi: yeşil zemin üzerinde beyaz not işareti."""
+    ic = QIcon()
+    for s in (16, 20, 24, 32, 48, 64):
+        img = QImage(s, s, QImage.Format_ARGB32_Premultiplied)
+        img.fill(Qt.transparent)
+        p = QPainter(img)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor("#2F9E44"))
+        p.drawRoundedRect(QRectF(0, 0, s, s), s * 0.24, s * 0.24)
+        icon("notes", "#FFFFFF", s).paint(p, int(s * 0.18), int(s * 0.18), int(s * 0.64), int(s * 0.64))
+        p.end()
+        ic.addPixmap(QPixmap.fromImage(img))
     return ic

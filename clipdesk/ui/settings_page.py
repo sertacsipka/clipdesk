@@ -210,6 +210,24 @@ class SettingsPage(QWidget):
         self.t_updates.toggled.connect(self._updates_toggled)
         btn_check_now = QPushButton("Şimdi denetle")
         btn_check_now.clicked.connect(lambda: self.ctl.check_for_updates(manual=True))
+        self.t_bubble = Toggle(s.bubble_enabled)
+        self.t_bubble.toggled.connect(lambda v: self._set("bubble_enabled", v))
+        self.t_on_top = Toggle(s.panel_on_top)
+        self.t_on_top.toggled.connect(lambda v: self.ctl.set_panel_on_top(v))
+        self.t_keep_open = Toggle(s.keep_panel_open_after_paste)
+        self.t_keep_open.toggled.connect(lambda v: self._set("keep_panel_open_after_paste", v))
+        self.t_single = Toggle(s.snippet_single_click_paste)
+        self.t_single.toggled.connect(lambda v: self._set("snippet_single_click_paste", v))
+        lay.addWidget(self._section("tools", "Pencere ve yapıştırma", [
+            self._row("Her zaman üstte", "Panel diğer pencerelerin üstünde durur (başlıktaki 📌 ile de değişir). "
+                      "Windows'ta bir sistem ya da izin penceresi açılınca geçici olarak geri çekilir.", self.t_on_top),
+            self._row("Küçültünce baloncuk", "Küçült düğmesi ve panel kısayolu paneli masaüstünde yüzen bir baloncuğa "
+                      "çevirir; kapalıyken yalnız sistem tepsisinde kalır.", self.t_bubble),
+            self._row("Yapıştırınca panel açık kalsın", "Hazır metin, yuva ya da geçmişten tek tıkla yapıştırınca panel "
+                      "kapanmaz; Windows'ta panele tıklamak yazdığın uygulamanın odağını çalmaz.", self.t_keep_open),
+            self._row("Hazır metinde tek tık yapıştırır", "Kapalıyken tıklamak metni düzenlemek için açar.",
+                      self.t_single)]))
+
         btn_data = QPushButton(icons.icon("folder", p.text), "  Veri klasörünü aç")
         btn_data.clicked.connect(self.ctl.open_data_folder)
         lay.addWidget(self._section("power", "Sistem", [

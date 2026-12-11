@@ -96,6 +96,10 @@ class Platform:
         widget.raise_()
         widget.activateWindow()
 
+    def foreground_is_system_prompt(self) -> bool:
+        """Önde bir sistem/izin penceresi var mı? (Windows; diğerlerinde sistem bunu kendisi çözer.)"""
+        return False
+
     def we_are_foreground(self) -> bool:
         """Ön plandaki pencere bize mi ait? (Bilinmiyorsa True.)"""
         return True

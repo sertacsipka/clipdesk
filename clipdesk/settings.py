@@ -92,6 +92,15 @@ class Settings:
     live_skip_browsers: bool = sys.platform == "win32"   # Windows tarayıcı parola alanlarını işletim sistemi bildirmiyor
     excluded_apps: List[str] = field(default_factory=lambda: list(DEFAULT_EXCLUDED_APPS))
     start_at_login: bool = False
+    panel_on_top: bool = True                 # panel her zaman üstte (başlıktaki 📌 ile aç/kapat)
+    sidebar_compact: bool = True               # kenar çubuğunda yalnız simgeler
+    panel_w: int = 0                           # son panel boyutu (0 = varsayılan)
+    panel_h: int = 0
+    bubble_enabled: bool = True                # küçültünce masaüstünde yüzen baloncuk (kapalıysa tepsi)
+    bubble_x: int = -1
+    bubble_y: int = -1
+    notes_bubble_x: int = -1
+    notes_bubble_y: int = -1
     show_welcome: bool = True
     hotkeys: Dict[str, str] = field(default_factory=default_hotkeys)
 
@@ -103,6 +112,9 @@ class Settings:
         "max_image_mb": (1, 50),
         "clear_sensitive_seconds": (0, 600),
         "last_update_check": (0, 4_000_000_000),
+        "panel_w": (0, 10000), "panel_h": (0, 10000),
+        "bubble_x": (-100000, 100000), "bubble_y": (-100000, 100000),
+        "notes_bubble_x": (-100000, 100000), "notes_bubble_y": (-100000, 100000),
     }
 
     def validate(self) -> "Settings":

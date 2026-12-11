@@ -445,6 +445,26 @@ class WindowsPlatform(Platform):
         except RuntimeError:
             winsound.MessageBeep(winsound.MB_ICONEXCLAMATION)
 
+    # Öne gelince "her zaman üstte" pencerelerimizin önünü kapatmaması gereken sistem/izin pencereleri
+    _PROMPT_PROCESSES = {"consent", "credentialuibroker", "systemsettings", "applicationframehost", "sechealthui",
+                         "mmc", "taskmgr", "msiexec", "useraccountcontrolsettings", "control", "systempropertiesadvanced",
+                         "windowsdefender", "smartscreen", "lockapp", "searchhost", "shellexperiencehost",
+                         "startmenuexperiencehost", "pickerhost", "filepicker"}
+
+    def foreground_is_system_prompt(self) -> bool:
+        hwnd = user32.GetForegroundWindow()
+        if not hwnd:
+            return False
+        pid = wintypes.DWORD()
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        if pid.value == os.getpid():
+            return False
+        if _process_name(hwnd).lower() in self._PROMPT_PROCESSES:
+            return True
+        cls = ctypes.create_unicode_buffer(64)
+        user32.GetClassNameW(hwnd, cls, 64)
+        return cls.value == "#32770"          # standart iletişim kutusu (Kaydet, izin, uyarı…)
+
     def we_are_foreground(self) -> bool:
         hwnd = user32.GetForegroundWindow()
         if not hwnd:

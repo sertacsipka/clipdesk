@@ -299,6 +299,10 @@ class NotesPage(QWidget):
         self.btn_windows = QPushButton(icons.icon("external", p.text), "")
         self.btn_windows.setToolTip("Masaüstü notları: basamakla, sağ kenara diz, panoya topla")
         self.btn_windows.clicked.connect(self._windows_menu)
+        self.btn_bubble = QPushButton(icons.icon("minus", p.text), "")
+        self.btn_bubble.setToolTip("Notları küçült: alarm sayaçlı ayrı baloncuk (✕ ile yeşil Notlar tepsi simgesi)")
+        self.btn_bubble.setAccessibleName("Notları baloncuğa küçült")
+        self.btn_bubble.clicked.connect(self.ctl.minimize_notes)
         self.board_host = QWidget()
         self.board = hbox(spacing=12)
         self.board_host.setLayout(self.board)
@@ -308,7 +312,8 @@ class NotesPage(QWidget):
         scroll.setWidget(self.board_host)
         for w in (self.f_category, self.f_color, self.f_priority):
             w.setSizeAdjustPolicy(QComboBox.AdjustToContents)
-        self.setLayout(vbox(hbox(self.btn_new, self.btn_col, None, self.btn_archive, self.btn_windows, spacing=6),
+        self.setLayout(vbox(hbox(self.btn_new, self.btn_col, None, self.btn_archive, self.btn_windows, self.btn_bubble,
+                                 spacing=6),
                             hbox(self.f_category, self.f_color, self.f_priority, self.f_alarm, None, spacing=6),
                             scroll, spacing=8))
         ctl.signals.notes_changed.connect(self.reload)
