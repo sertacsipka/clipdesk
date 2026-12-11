@@ -160,6 +160,19 @@ def _utf16_units(text: str):
         yield int.from_bytes(data[i:i + 2], "little")
 
 
+class GUITHREADINFO(ctypes.Structure):
+    _fields_ = [("cbSize", wintypes.DWORD), ("flags", wintypes.DWORD), ("hwndActive", wintypes.HWND),
+                ("hwndFocus", wintypes.HWND), ("hwndCapture", wintypes.HWND), ("hwndMenuOwner", wintypes.HWND),
+                ("hwndMoveSize", wintypes.HWND), ("hwndCaret", wintypes.HWND), ("rcCaret", wintypes.RECT)]
+
+
+user32.GetGUIThreadInfo.argtypes = [wintypes.DWORD, ctypes.POINTER(GUITHREADINFO)]
+user32.GetGUIThreadInfo.restype = wintypes.BOOL
+user32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+user32.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
+user32.GetWindowLongW.restype = ctypes.c_long
+
+
 class _HotkeyFilter(QAbstractNativeEventFilter):
     def __init__(self, callbacks):
         super().__init__()
@@ -390,6 +403,23 @@ class WindowsPlatform(Platform):
     def frontmost_app_name(self) -> str:
         hwnd = user32.GetForegroundWindow()
         return _process_name(hwnd) if hwnd else ""
+
+    def focused_is_password(self) -> bool:
+        """Klasik Windows metin kutularında ES_PASSWORD biçemini denetler."""
+        hwnd = user32.GetForegroundWindow()
+        if not hwnd:
+            return False
+        info = GUITHREADINFO()
+        info.cbSize = ctypes.sizeof(GUITHREADINFO)
+        tid = user32.GetWindowThreadProcessId(hwnd, None)
+        if not user32.GetGUIThreadInfo(tid, ctypes.byref(info)) or not info.hwndFocus:
+            return False
+        cls = ctypes.create_unicode_buffer(64)
+        user32.GetClassNameW(info.hwndFocus, cls, 64)
+        if cls.value.lower().startswith(("edit", "richedit", "windowsforms10.edit")):
+            style = user32.GetWindowLongW(info.hwndFocus, -16)   # GWL_STYLE
+            return bool(style & 0x20)                             # ES_PASSWORD
+        return False
 
     def modifiers_down(self) -> bool:
         for vk in (VK_SHIFT, VK_CONTROL, VK_MENU, VK_LWIN, VK_RWIN):

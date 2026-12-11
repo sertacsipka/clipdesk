@@ -24,8 +24,10 @@ from . import paths
 MAGIC = b"CLIPDESK-BAK\x00\x00\x00\x01"
 MIN_PASSWORD = 8
 MAX_BACKUP = 2 * 1024 * 1024 * 1024
+MAX_UNPACKED = 4 * 1024 * 1024 * 1024     # açılmış toplam boyut sınırı (zip bombasına karşı)
+MAX_ENTRIES = 200_000
 _IMAGE_NAME = re.compile(r"^images/[0-9a-f]{32}\.png$")
-_ALLOWED = {"clipdesk.db", "settings.json"}
+_ALLOWED = {"clipdesk.db", "settings.json", "datakey"}
 
 
 class BackupError(Exception):
@@ -51,6 +53,10 @@ def create_backup(storage, target: Path, password: str) -> int:
                 zf.write(sp, "settings.json")
             for img in sorted(storage.image_dir.glob("*.png")):
                 zf.write(img, f"images/{img.name}")
+            if storage.v is not None:
+                # Veriler cihaz anahtarıyla şifreli; başka cihazda açılabilmesi için anahtar yedeğe
+                # (yedek parolasıyla şifrelenmiş olarak) eklenir.
+                zf.writestr("datakey", storage.v.key)
     salt, nonce = os.urandom(16), os.urandom(12)
     blob = MAGIC + salt + nonce + AESGCM(_derive(password, salt)).encrypt(nonce, buf.getvalue(), MAGIC)
     target = Path(target)
@@ -76,6 +82,9 @@ def read_backup(source: Path, password: str) -> zipfile.ZipFile:
     except InvalidTag as exc:
         raise BackupError("Parola yanlış ya da dosya bozulmuş") from exc
     zf = zipfile.ZipFile(io.BytesIO(plain))
+    infos = zf.infolist()
+    if len(infos) > MAX_ENTRIES or sum(i.file_size for i in infos) > MAX_UNPACKED:
+        raise BackupError("Yedek açıldığında çok büyük; geri yüklenmedi")
     for name in zf.namelist():
         if name not in _ALLOWED and not _IMAGE_NAME.match(name):
             raise BackupError("Yedekte beklenmeyen dosya var; geri yüklenmedi")
@@ -102,6 +111,12 @@ def restore_backup(source: Path, password: str, data_dir: Path) -> None:
             if p.exists():
                 p.unlink()
         os.replace(staging / "clipdesk.db", data_dir / "clipdesk.db")
+        if (staging / "datakey").exists():
+            from . import vault
+            key = (staging / "datakey").read_bytes()
+            if len(key) != 32:
+                raise BackupError("Yedekteki anahtar bozuk")
+            vault.store_key(key)
         if (staging / "settings.json").exists():
             os.replace(staging / "settings.json", data_dir / "settings.json")
         img_dir = paths.ensure_private_dir(data_dir / "images")

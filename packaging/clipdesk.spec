@@ -10,7 +10,7 @@ IS_WIN = sys.platform == "win32"
 hidden = ["cryptography.hazmat.primitives.ciphers.aead", "cryptography.hazmat.primitives.kdf.scrypt"]
 binaries = []
 if IS_MAC:
-    hidden += ["AppKit", "Foundation", "Quartz", "Vision", "objc"]
+    hidden += ["AppKit", "Foundation", "Quartz", "Vision", "Security", "objc"]
     helper = ROOT / "clipdesk" / "bin" / "clipdesk-translate"   # tools/build_mac_helper.sh üretir
     if helper.is_file():
         binaries.append((str(helper), "clipdesk/bin"))
@@ -50,8 +50,8 @@ if IS_MAC:
         info_plist={
             "CFBundleName": "ClipDesk",
             "CFBundleDisplayName": "ClipDesk",
-            "CFBundleShortVersionString": "2.0.0",
-            "CFBundleVersion": "2.0.0",
+            "CFBundleShortVersionString": "2.1.0",
+            "CFBundleVersion": "2.1.0",
             "LSUIElement": True,                     # Dock simgesi yok, menü çubuğunda yaşar
             "LSMinimumSystemVersion": "11.0",
             "NSHighResolutionCapable": True,

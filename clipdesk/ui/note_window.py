@@ -94,6 +94,10 @@ class NoteWindow(QWidget):
             hbox(self.reminder_label, None, self.grip, margins=(16, 0, 4, 4)),
             spacing=4, margins=(10, 10, 10, 12)))
         self.apply_color()
+        from .widgets import label_icon_buttons
+        label_icon_buttons(self)
+        self.title.setAccessibleName("Not başlığı")
+        self.body.setAccessibleName("Not metni")
         self.resize(note.w, note.h)
         if note.x >= 0 and note.y >= 0 and self._on_screen(note.x, note.y):
             self.move(note.x, note.y)

@@ -4,7 +4,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Callable, List
+from typing import Callable, List, Optional
 
 from . import turkish as tr
 
@@ -126,3 +126,68 @@ def next_occurrence(ts: float, repeat: str, now: float) -> float:
             day = min(current.day, calendar.monthrange(y, m)[1])
             current = current.replace(year=y, month=m, day=day)
     return current.timestamp()
+
+
+# ---------------------------------------------------------------- bağlantı arıtma
+_TRACKING_PARAMS = {
+    "fbclid", "gclid", "dclid", "gbraid", "wbraid", "msclkid", "yclid", "twclid", "ttclid", "igshid", "igsh",
+    "mc_cid", "mc_eid", "_hsenc", "_hsmi", "hsctatracking", "mkt_tok", "oly_anon_id", "oly_enc_id", "vero_id",
+    "rb_clickid", "s_cid", "ref_src", "ref_url", "spm", "scm", "trk", "trkcampaign", "srsltid",
+}
+_YOUTUBE_SI = re.compile(r"(^|\.)(youtube\.com|youtu\.be)$")
+
+
+def clean_url(text: str) -> Optional[str]:
+    """Tek bir bağlantıdan izleme parametrelerini (utm_*, fbclid, gclid…) çıkarır; değişmezse None."""
+    from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+    t = text.strip()
+    if not t or len(t) > 4000 or any(ch.isspace() for ch in t) or not re.match(r"^https?://", t, re.I):
+        return None
+    parts = urlsplit(t)
+    if not parts.query:
+        return None
+    host = (parts.hostname or "").lower()
+    params = parse_qsl(parts.query, keep_blank_values=True)
+    kept = [(k, v) for k, v in params
+            if not k.lower().startswith("utm_") and k.lower() not in _TRACKING_PARAMS
+            and not (k == "si" and _YOUTUBE_SI.search(host))]
+    if len(kept) == len(params):
+        return None
+    return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(kept, doseq=True), parts.fragment))
+
+
+# ---------------------------------------------------------------- hazır metin aktarımı
+SNIPPET_EXPORT_VERSION = 1
+MAX_IMPORT_ITEMS = 2000
+MAX_SNIPPET_TEXT = 200_000
+
+
+def snippets_to_json(snippets) -> str:
+    import json
+    items = [{"title": s.title, "text": s.text, "abbreviation": s.abbreviation, "folder": s.folder}
+             for s in snippets]
+    return json.dumps({"clipdesk_snippets": SNIPPET_EXPORT_VERSION, "items": items}, ensure_ascii=False, indent=2)
+
+
+def snippets_from_json(raw: str):
+    """Doğrulanmış (title, text, abbreviation, folder) sözlükleri döndürür; geçersiz girdide ValueError."""
+    import json
+    if len(raw) > 50 * 1024 * 1024:
+        raise ValueError("Dosya çok büyük")
+    data = json.loads(raw)
+    if not isinstance(data, dict) or not isinstance(data.get("items"), list):
+        raise ValueError("Bu bir ClipDesk hazır metin dosyası değil")
+    out = []
+    for it in data["items"][:MAX_IMPORT_ITEMS]:
+        if not isinstance(it, dict):
+            continue
+        vals = {k: it.get(k, "") for k in ("title", "text", "abbreviation", "folder")}
+        if not all(isinstance(v, str) for v in vals.values()) or not vals["text"].strip():
+            continue
+        vals["title"] = vals["title"][:120]
+        vals["folder"] = vals["folder"][:60]
+        vals["text"] = vals["text"][:MAX_SNIPPET_TEXT]
+        if vals["abbreviation"] and not re.match(r"^[^\s.,;:!?)\]}\"']{2,24}$", vals["abbreviation"]):
+            vals["abbreviation"] = ""
+        out.append(vals)
+    return out

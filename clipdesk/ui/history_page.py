@@ -59,12 +59,10 @@ class ClipDelegate(QStyledItemDelegate):
     def _thumb(self, name: str) -> Optional[QPixmap]:
         if name in self._thumbs:
             return self._thumbs[name]
-        path = self.storage.image_file(name)
         pm = None
-        if path:
-            raw = QPixmap(str(path))
-            if not raw.isNull():
-                pm = raw.scaled(88, 88, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)
+        raw = QPixmap()
+        if raw.loadFromData(self.storage.image_bytes(name)):
+            pm = raw.scaled(88, 88, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)
         self._thumbs[name] = pm
         return pm
 
@@ -284,8 +282,8 @@ class HistoryPage(QWidget):
             return
         c = item.content
         if c.kind == KIND_IMAGE:
-            path = self.ctl.storage.image_file(c.image_path)
-            pm = QPixmap(str(path)) if path else QPixmap()
+            pm = QPixmap()
+            pm.loadFromData(self.ctl.storage.image_bytes(c.image_path))
             if not pm.isNull():
                 pm = pm.scaled(self.preview_stack.size() * 0.95, Qt.KeepAspectRatio, Qt.SmoothTransformation)
             self.preview_image.setPixmap(pm)

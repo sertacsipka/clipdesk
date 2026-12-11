@@ -93,6 +93,10 @@ class Platform:
     def modifiers_down(self) -> bool:
         return False
 
+    def focused_is_password(self) -> bool:
+        """Klavye odağı bir parola alanında mı? (Bilinmiyorsa False.)"""
+        return False
+
     def send_copy(self) -> bool:
         return False
 

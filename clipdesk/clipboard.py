@@ -62,11 +62,9 @@ def to_mime(c: ClipContent, storage: Optional[Storage] = None, plain: bool = Fal
         mime.setUrls([QUrl.fromLocalFile(f) for f in c.files])
         mime.setText("\n".join(c.files))
     elif c.kind == KIND_IMAGE and storage is not None:
-        p = storage.image_file(c.image_path)
-        if p:
-            img = QImage(str(p))
-            if not img.isNull():
-                mime.setImageData(img)
+        img = QImage.fromData(storage.image_bytes(c.image_path))
+        if not img.isNull():
+            mime.setImageData(img)
     else:
         mime.setText(c.text)
         if c.kind == KIND_HTML and c.html and not plain:
@@ -84,6 +82,7 @@ class ClipboardWatcher(QObject):
 
     captured = Signal(object, bytes, str)       # ClipContent, png, source_app
     skipped = Signal(str)                        # neden
+    sensitive_seen = Signal()                    # panoda hassas içerik var (temizleme zamanlayıcısı için)
 
     def __init__(self, platform, settings_getter: Callable, parent=None):
         super().__init__(parent)
@@ -148,6 +147,7 @@ class ClipboardWatcher(QObject):
             formats = list(mime.formats()) + self.platform.clipboard_extra_types()
             if security.has_concealed_marker(formats):
                 self.skipped.emit("Parola yöneticisinden kopyalanan içerik kaydedilmedi")
+                self.sensitive_seen.emit()
                 return
             content, png = read_mime(mime, s.max_image_mb * 1024 * 1024)
             if content is None or (content.is_empty() and not png):
@@ -156,6 +156,7 @@ class ClipboardWatcher(QObject):
                 reason = security.sensitive_reason(content.text)
                 if reason:
                     self.skipped.emit(f"Hassas içerik ({reason}) geçmişe kaydedilmedi")
+                    self.sensitive_seen.emit()
                     return
             self.captured.emit(content, png, source)
         except Exception:
@@ -178,7 +179,7 @@ def clone_mime(src: QMimeData, limit: int = 64 * 1024 * 1024) -> Optional[QMimeD
 
 
 def store_capture(storage: Storage, content: ClipContent, png: bytes, source: str) -> int:
-    digest = content_hash(content, png)
+    digest = content_hash(content, png, storage.v)
     if png:
         content.image_path = storage.save_image(png)
     return storage.add_clip(content, source_app=source[:80], digest=digest)

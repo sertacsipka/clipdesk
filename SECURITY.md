@@ -15,7 +15,9 @@ Desteklenen sürüm: en son yayımlanan sürüm.
 
 ## Dağıtım güvenliği
 
-- Yayımlanan paketler yalnızca bu deponun GitHub Actions iş akışında üretilir; her paketin SHA-256 özeti sürüm notlarında yer alır.
+- Yayımlanan paketler yalnızca bu deponun GitHub Actions iş akışında üretilir; her sürümde `SHA256SUMS.txt` ve
+  Sigstore imzalı kaynak kanıtı (build provenance) bulunur: `gh attestation verify <dosya> --repo sertacsipka/clipdesk`.
+- Bağımlılıklar `requirements.lock` dosyasında dosya özetleriyle (hash) kilitlidir; derleme `--require-hashes` ile yapılır.
 - İş akışlarındaki üçüncü taraf eylemler değişmez commit kimliğiyle sabitlenmiştir; iş akışı belirteci yalnızca okuma iznine sahiptir.
 - Dependabot bağımlılık ve eylem güncellemelerini, CodeQL kod güvenlik taramasını her hafta çalıştırır.
 - Paketler şimdilik kod imzalı değildir (bkz. packaging/README.md).
@@ -38,6 +40,9 @@ varsayılan olarak en az yetkiyle çalışır ve hiçbir veri bilgisayardan çı
 | Dosya izinleri | Varsayılan | Veri klasörü 0700, veritabanı ve görseller 0600 (macOS). Windows'ta kullanıcı profilinin ACL'si. |
 | Çeviri | Her zaman Google | macOS 26+'da **cihaz içi** (Apple Translation, ağ yok). Google Çeviri kapalı gelir; HTTPS + sertifika doğrulaması, 5000 karakter ve yanıt boyutu sınırı. |
 | Yedek | Yok | AES-256-GCM, anahtar parolardan scrypt (N=2¹⁵) ile türetilir; parola saklanmaz; değiştirilmiş dosya ve beklenmeyen ZIP yolları reddedilir. |
+| Diskte şifreleme | Yok | Metin alanları ve görseller AES-256-GCM; anahtar macOS Anahtar Zinciri'nde ("bu cihaz, ilk kilit açılıştan sonra") ya da Windows DPAPI ile kullanıcı hesabına bağlı. Tekrar algılama özetleri anahtarlı (HMAC). Eski şifresiz veri ilk açılışta şifrelenir ve VACUUM ile kalıntısı silinir. |
+| Windows parola alanları | Ayrım yok | Klasik Windows parola kutularında (ES_PASSWORD) canlı yazım çalışmaz; tarayıcılarda varsayılan olarak kapalı. |
+| Bağlantı izleme ekleri | Ayrım yok | `utm_*`, `fbclid`, `gclid` vb. kopyalanırken çıkarılır (kapatılabilir). |
 | Uygulama bazlı kayıt dışı | Yok | Listedeki uygulamalardan kopyalananlar geçmişe yazılmaz (ad içinde geçmesi yeter). |
 | HTML önizleme | — | Betik, dış kaynak, olay öznitelikleri ve `javascript:` bağlantıları ayıklanır; uzaktan görsel yüklenmez. |
 | Kaynak | Anonim dosya paylaşım sitesi, imzasız | İmzalı dağıtım önerilir (packaging/README.md). |
@@ -54,6 +59,8 @@ varsayılan olarak en az yetkiyle çalışır ve hiçbir veri bilgisayardan çı
 
 ## Bilinen sınırlar
 
-- Çalışan veritabanı diskte şifreli değil (yedek dosyaları şifreli); koruma işletim sisteminin kullanıcı hesabı izinlerine ve disk şifrelemesine (FileVault / BitLocker) dayanır. Disk şifrelemesinin açık olması önerilir.
+- Diskte şifreleme, aynı kullanıcı hesabında çalışan kötü amaçlı bir yazılıma karşı tam koruma değildir (işletim sistemi anahtarı ona da verebilir); yedekten, çalınan diskten ve başka hesaplardan okumaya karşı korur. Disk şifrelemesinin (FileVault / BitLocker) de açık olması önerilir. Anahtar deposu olmayan sistemlerde (Linux) veriler şifresiz kalır.
+- Hazır metinlerin JSON dışa aktarımı şifresizdir.
+- Windows'ta tarayıcı içindeki parola alanları işletim sistemince bildirilmez; bu yüzden canlı yazım tarayıcılarda varsayılan olarak kapalıdır.
 - Canlı yazım düzeltmeyi, kullanıcı yazmaya devam ederken gönderdiği için çok hızlı yazımda nadiren yanlış yere silme/yazma yapabilir. Bu yüzden kapalı gelir.
 - Çeviri açıldığında metin Google'ın koşullarına tabidir.

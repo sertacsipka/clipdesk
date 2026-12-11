@@ -1,11 +1,25 @@
-# Sürümler sabitlendi: yeni sürüme geçmeden önce değişiklik notlarını okuyup elle yükseltin.
-PySide6-Essentials==6.10.3
-shiboken6==6.10.3
-cryptography==46.0.3
-cffi==2.0.0
+# Çalışma zamanı bağımlılıkları (sürümler sabit). Dağıtılan paketler Python 3.12 ile derlenir ve en
+# güncel sürümleri kullanır; Python 3.9 ile yerel geliştirme için uyumlu son sürümler ayrıca belirtilir.
+# Kurulum özet (hash) doğrulamalı yapılır:  pip install --require-hashes -r requirements.lock
+# requirements.lock bu dosyadan üretilir:   python tools/lock_requirements.py
+PySide6-Essentials==6.10.3; python_version < "3.10"
+PySide6-Essentials==6.12.1; python_version >= "3.10"
+shiboken6==6.10.3; python_version < "3.10"
+shiboken6==6.12.1; python_version >= "3.10"
+cryptography==51.0.1
+cffi==2.0.0; python_version < "3.10"
+cffi==2.1.1; python_version >= "3.10"
 pycparser==2.23
-pyobjc-core==11.1; sys_platform == "darwin"
-pyobjc-framework-Cocoa==11.1; sys_platform == "darwin"
-pyobjc-framework-Quartz==11.1; sys_platform == "darwin"
-pyobjc-framework-Vision==11.1; sys_platform == "darwin"
-pyobjc-framework-CoreML==11.1; sys_platform == "darwin"
+typing-extensions==4.16.0; python_version < "3.11"
+pyobjc-core==11.1; sys_platform == "darwin" and python_version < "3.10"
+pyobjc-core==12.2.2; sys_platform == "darwin" and python_version >= "3.10"
+pyobjc-framework-Cocoa==11.1; sys_platform == "darwin" and python_version < "3.10"
+pyobjc-framework-Cocoa==12.2.2; sys_platform == "darwin" and python_version >= "3.10"
+pyobjc-framework-Quartz==11.1; sys_platform == "darwin" and python_version < "3.10"
+pyobjc-framework-Quartz==12.2.2; sys_platform == "darwin" and python_version >= "3.10"
+pyobjc-framework-Vision==11.1; sys_platform == "darwin" and python_version < "3.10"
+pyobjc-framework-Vision==12.2.2; sys_platform == "darwin" and python_version >= "3.10"
+pyobjc-framework-CoreML==11.1; sys_platform == "darwin" and python_version < "3.10"
+pyobjc-framework-CoreML==12.2.2; sys_platform == "darwin" and python_version >= "3.10"
+pyobjc-framework-Security==11.1; sys_platform == "darwin" and python_version < "3.10"
+pyobjc-framework-Security==12.2.2; sys_platform == "darwin" and python_version >= "3.10"

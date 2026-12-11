@@ -62,8 +62,8 @@ class SlotCard(Card):
             self.preview.setPixmap(QPixmap())
             self.preview.setText("Boş — metni seçip kaydetme kısayoluna bas.")
         elif slot.content.kind == KIND_IMAGE:
-            path = self.ctl.storage.image_file(slot.content.image_path)
-            pm = QPixmap(str(path)) if path else QPixmap()
+            pm = QPixmap()
+            pm.loadFromData(self.ctl.storage.image_bytes(slot.content.image_path))
             self.preview.setPixmap(pm.scaled(220, 60, Qt.KeepAspectRatio, Qt.SmoothTransformation) if not pm.isNull()
                                    else QPixmap())
         else:

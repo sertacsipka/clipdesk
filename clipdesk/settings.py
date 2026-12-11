@@ -54,6 +54,9 @@ DEFAULT_HISTORY_EXCLUDED = [
 
 SETTINGS_VERSION = 2
 
+BROWSERS = ["chrome", "msedge", "firefox", "brave", "opera", "vivaldi", "arc", "iexplore", "Safari", "Google Chrome",
+            "Microsoft Edge"]
+
 LANGUAGES = {
     "en": "İngilizce", "tr": "Türkçe", "de": "Almanca", "fr": "Fransızca",
     "es": "İspanyolca", "it": "İtalyanca", "ar": "Arapça", "ru": "Rusça",
@@ -72,6 +75,11 @@ class Settings:
     clear_history_on_exit: bool = False
     max_image_mb: int = 8
     restore_clipboard_after_paste: bool = True
+    clean_tracking_urls: bool = True           # kopyalanan bağlantılardan utm_*, fbclid… çıkar
+    clear_sensitive_seconds: int = 0           # hassas içerik panodan N sn sonra silinsin (0 = kapalı)
+    ocr_index_images: bool = True              # görsellerdeki yazıyı (cihaz üzerinde) aramaya kat
+    update_check_enabled: bool = False         # GitHub'da yeni sürüm denetimi (ağ; açık rıza)
+    last_update_check: int = 0
     translate_enabled: bool = False            # Google Çeviri: açık rıza olmadan hiçbir metin dışarı gitmez
     translate_target: str = "en"
     translate_engine: str = "local"            # local (macOS cihaz içi) | google
@@ -79,6 +87,7 @@ class Settings:
     live_typing_enabled: bool = False          # klavye izleme yalnızca açık rıza ile
     autocorrect_enabled: bool = True
     snippet_expansion_enabled: bool = True
+    live_skip_browsers: bool = sys.platform == "win32"   # Windows tarayıcı parola alanlarını işletim sistemi bildirmiyor
     excluded_apps: List[str] = field(default_factory=lambda: list(DEFAULT_EXCLUDED_APPS))
     start_at_login: bool = False
     show_welcome: bool = True
@@ -90,6 +99,8 @@ class Settings:
         "settings_version": (0, 1000),
         "history_retention_days": (0, 3650),
         "max_image_mb": (1, 50),
+        "clear_sensitive_seconds": (0, 600),
+        "last_update_check": (0, 4_000_000_000),
     }
 
     def validate(self) -> "Settings":

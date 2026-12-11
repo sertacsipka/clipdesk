@@ -10,9 +10,13 @@ Klavye dinleme ve Google Çeviri kapalı gelir. Ayrıntılar: [SECURITY.md](SECU
 
 ## İndirme
 
-[Sürümler](../../releases) sayfasından işletim sistemine uygun zip'i indir. Paketler şimdilik
-imzasızdır: Windows'ta "Ek bilgi > Yine de çalıştır", macOS'ta sağ tık > "Aç" ile açılır.
-İndirdiğin dosyanın SHA-256 özetini sürüm notlarındakiyle karşılaştırabilirsin.
+[Sürümler](../../releases) sayfasından indir: Windows için kurulum sihirbazı (`…-Windows-Kurulum.exe`,
+yönetici izni istemez) ya da taşınabilir zip; macOS için DMG ya da zip. Paketler şimdilik kod imzalı
+değildir: Windows'ta "Ek bilgi > Yine de çalıştır", macOS'ta sağ tık > "Aç" ile açılır.
+
+Doğrulama: her sürümde `SHA256SUMS.txt` ve GitHub kaynak kanıtı (build provenance) bulunur.
+Dosyanın bu depoda, bu iş akışıyla derlendiğini doğrulamak için:
+`gh attestation verify ClipDesk-…-macOS.dmg --repo sertacsipka/clipdesk`
 
 ## Özellikler
 
@@ -29,6 +33,12 @@ imzasızdır: Windows'ta "Ek bilgi > Yine de çalıştır", macOS'ta sağ tık >
 | **Çeviri** | macOS 26+: Apple'ın cihaz içi çevirisi, metin internete çıkmaz. Windows ya da istenirse: Google Çeviri (kapalı gelir, açık rıza ister). |
 | **Şifreli yedek** | Tüm veriler tek dosyaya, senin parolanla AES-256-GCM şifreli; geri yükleme. |
 | **Kayıt dışı uygulamalar** | Belirlediğin uygulamalardan (parola yöneticileri vb.) kopyalananlar geçmişe hiç yazılmaz. |
+| **Diskte şifreleme** | Geçmiş, yuvalar, hazır metinler, notlar ve görseller AES-256-GCM ile şifreli; anahtar Mac Anahtar Zinciri'nde / Windows DPAPI'de. |
+| **Bağlantı arıtma** | Kopyalanan bağlantılardan `utm_*`, `fbclid`, `gclid` gibi izleme ekleri çıkarılır. |
+| **Hassas pano temizleme** | İstenirse parola/kart/IBAN gibi hassas içerik birkaç saniye sonra panodan silinir. |
+| **Görsellerde arama** | Geçmişteki görsellerin yazısı arka planda, cihaz üzerinde okunur ve aranabilir. |
+| **Hazır metin aktarımı** | JSON olarak dışa/içe aktarma. |
+| **Sürüm denetimi** *(isteğe bağlı)* | Yeni sürüm çıkınca haber verir; kendiliğinden indirmez. |
 | **Açık / koyu tema** | Sistem temasını izler. |
 
 ## Varsayılan kısayollar
@@ -50,7 +60,8 @@ Hepsi **Ayarlar > Kısayollar**'dan değiştirilebilir.
 
 ```bash
 python3 -m venv .venv
-.venv/bin/pip install -r requirements.txt pytest==8.4.2 pyinstaller==6.22.3
+.venv/bin/pip install --require-hashes -r requirements.lock
+.venv/bin/pip install pytest==8.4.2 pyinstaller==6.22.3
 .venv/bin/python -m clipdesk          # çalıştır
 .venv/bin/python -m pytest -q         # testler
 ```

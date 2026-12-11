@@ -3,6 +3,7 @@ name: Derle ve sına
 on:
   push:
     branches: [main]
+    tags: ["v*"]
   pull_request:
   workflow_dispatch:
 
@@ -33,10 +34,11 @@ jobs:
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1  # v6
         with:
           python-version: "3.12"
-      - name: Bağımlılıklar
+      - name: Bağımlılıklar (özet doğrulamalı)
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -r requirements.txt pytest==8.4.2 pyinstaller==6.22.3
+          python -m pip install --require-hashes -r requirements.lock
+          python -m pip install pytest==8.4.2 pyinstaller==6.22.3
       - name: Testler
         env:
           QT_QPA_PLATFORM: offscreen
@@ -49,14 +51,69 @@ jobs:
         run: python tools/make_icons.py
       - name: Paketle
         run: pyinstaller --noconfirm packaging/clipdesk.spec
-      - name: Windows zip
+      - name: Sürüm numarası
+        shell: bash
+        run: echo "CLIPDESK_VERSION=$(python -c 'import clipdesk; print(clipdesk.__version__)')" >> "$GITHUB_ENV"
+      - name: Windows zip ve kurulum sihirbazı
         if: runner.os == 'Windows'
-        run: Compress-Archive -Path dist/ClipDesk -DestinationPath dist/ClipDesk-windows.zip
-      - name: macOS zip
+        shell: pwsh
+        run: |
+          Compress-Archive -Path dist/ClipDesk -DestinationPath "dist/ClipDesk-$env:CLIPDESK_VERSION-Windows-x64.zip"
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress | Out-Null }
+          & $iscc packaging/clipdesk.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: macOS zip ve DMG
         if: runner.os == 'macOS'
-        run: ditto -c -k --keepParent dist/ClipDesk.app dist/ClipDesk-macos.zip
+        run: |
+          ditto -c -k --keepParent dist/ClipDesk.app "dist/ClipDesk-${CLIPDESK_VERSION}-macOS.zip"
+          mkdir -p dist/dmg && cp -R dist/ClipDesk.app dist/dmg/ && ln -s /Applications dist/dmg/Applications
+          hdiutil create -volname ClipDesk -srcfolder dist/dmg -ov -format UDZO "dist/ClipDesk-${CLIPDESK_VERSION}-macOS.dmg"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
         with:
           name: ClipDesk-${{ runner.os }}
-          path: dist/ClipDesk-*.zip
+          path: |
+            dist/ClipDesk-*.zip
+            dist/ClipDesk-*.dmg
+            dist/ClipDesk-*-Kurulum.exe
           retention-days: 14
+
+  # Yalnızca "v" ile başlayan bir etiket gönderilince: kaynak kanıtı (provenance) üret ve sürümü yayımla.
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write          # sürüm oluşturmak için
+      id-token: write          # kaynak kanıtı imzası (Sigstore) için
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4
+        with:
+          path: out
+          merge-multiple: true
+      - name: SHA-256 özetleri
+        run: cd out && sha256sum ClipDesk-* > SHA256SUMS.txt && cat SHA256SUMS.txt
+      - uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a  # v3
+        with:
+          subject-path: "out/ClipDesk-*"
+      - name: Sürümü yayımla
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          cat > notes.md <<NOTES
+          ## İndirme
+          - **Windows:** \`ClipDesk-*-Windows-Kurulum.exe\` (önerilen) ya da taşınabilir \`…-Windows-x64.zip\`
+          - **macOS:** \`ClipDesk-*-macOS.dmg\` ya da \`…-macOS.zip\`
+
+          Paketler şimdilik kod imzalı değildir. Windows'ta "Ek bilgi > Yine de çalıştır", macOS'ta sağ tık > "Aç".
+
+          ## Doğrulama
+          - Özetler: \`SHA256SUMS.txt\`
+          - Kaynak kanıtı (bu depoda, bu iş akışıyla derlendiğinin kanıtı):
+            \`gh attestation verify <dosya> --repo ${REPO}\`
+          NOTES
+          gh release create "$TAG" out/ClipDesk-* out/SHA256SUMS.txt --repo "$REPO" --title "ClipDesk ${TAG#v}" --notes-file notes.md

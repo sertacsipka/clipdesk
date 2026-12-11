@@ -32,8 +32,12 @@ class SnippetsPage(QWidget):
         self.list.itemDoubleClicked.connect(lambda _: self.paste())
         self.btn_new = QPushButton(icons.icon("plus", p.text), "  Yeni")
         self.btn_new.clicked.connect(self.new)
+        self.btn_io = QPushButton(icons.icon("folder", p.text), "")
+        self.btn_io.setToolTip("Dışa / içe aktar")
+        self.btn_io.clicked.connect(self._io_menu)
         left = QWidget()
-        left.setLayout(vbox(hbox(label("Kayıtlı metinler", "SectionTitle"), None, self.btn_new), self.list, spacing=8))
+        left.setLayout(vbox(hbox(label("Kayıtlı metinler", "SectionTitle"), None, self.btn_io, self.btn_new, spacing=6),
+                            self.list, spacing=8))
 
         self.ed_title = QLineEdit()
         self.ed_title.setPlaceholderText("Başlık (örn. E-posta imzası)")
@@ -149,6 +153,49 @@ class SnippetsPage(QWidget):
         if text.strip():
             final = expand_placeholders(text, self.ctl.clipboard_text())
             self.ctl.paste_with_fields(final)
+
+    def _io_menu(self):
+        from PySide6.QtWidgets import QMenu
+        m = QMenu(self)
+        m.addAction("Dışa aktar (JSON)…", self.export_json)
+        m.addAction("İçe aktar (JSON)…", self.import_json)
+        m.exec(self.btn_io.mapToGlobal(self.btn_io.rect().bottomLeft()))
+
+    def export_json(self):
+        from pathlib import Path
+        from PySide6.QtWidgets import QFileDialog
+        from .. import actions, paths
+        path, _ = QFileDialog.getSaveFileName(self, "Hazır metinleri dışa aktar", str(Path.home() / "ClipDesk-hazir-metinler.json"),
+                                              "JSON (*.json)")
+        if not path:
+            return
+        Path(path).write_text(actions.snippets_to_json(self.ctl.storage.list_snippets()), encoding="utf-8")
+        paths.restrict_file(Path(path))
+        self.ctl.toast("Hazır metinler dışa aktarıldı (dosya şifresizdir)")
+
+    def import_json(self):
+        from pathlib import Path
+        from PySide6.QtWidgets import QFileDialog
+        from .. import actions
+        path, _ = QFileDialog.getOpenFileName(self, "Hazır metinleri içe aktar", str(Path.home()), "JSON (*.json)")
+        if not path:
+            return
+        try:
+            items = actions.snippets_from_json(Path(path).read_text(encoding="utf-8"))
+        except (ValueError, OSError, UnicodeDecodeError) as exc:
+            self.ctl.toast(f"İçe aktarılamadı: {exc}", "error", 4000)
+            return
+        existing = {s.abbreviation for s in self.ctl.storage.list_snippets() if s.abbreviation}
+        added = 0
+        for it in items:
+            if it["abbreviation"] in existing:
+                it["abbreviation"] = ""          # çakışan kısaltma alınmaz, metin yine eklenir
+            self.ctl.storage.save_snippet(Snippet(id=None, **it))
+            if it["abbreviation"]:
+                existing.add(it["abbreviation"])
+            added += 1
+        self.ctl.signals.snippets_changed.emit()
+        self.ctl.toast(f"{added} hazır metin içe aktarıldı")
 
     def delete(self):
         if not self.current_id:

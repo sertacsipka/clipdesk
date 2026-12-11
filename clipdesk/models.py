@@ -41,6 +41,7 @@ class ClipItem:
     last_used_at: float = field(default_factory=time.time)
     pinned: bool = False
     use_count: int = 0
+    ocr_text: str = ""            # görseldeki yazı (aramada kullanılır)
 
 
 @dataclass

@@ -228,3 +228,11 @@ class KeyCap(QLabel):
     def __init__(self, text: str, parent=None):
         super().__init__(text, parent)
         self.setObjectName("KeyCap")
+
+
+def label_icon_buttons(root: QWidget) -> None:
+    """Yalnızca simgesi olan düğmelere ekran okuyucular için ad verir (ipucu metninden)."""
+    from PySide6.QtWidgets import QAbstractButton
+    for b in root.findChildren(QAbstractButton):
+        if not b.text().strip() and b.toolTip() and not b.accessibleName():
+            b.setAccessibleName(b.toolTip())

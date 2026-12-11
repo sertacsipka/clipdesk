@@ -54,9 +54,16 @@ class _Task(QRunnable):
             result = self.fn()
         except Exception as exc:
             log.info("Arka plan işi başarısız: %s", exc.__class__.__name__)
-            self.signals.failed.emit(str(exc) or "Beklenmeyen hata")
+            self._emit(self.signals.failed, str(exc) or "Beklenmeyen hata")
         else:
-            self.signals.done.emit(result)
+            self._emit(self.signals.done, result)
+
+    @staticmethod
+    def _emit(signal, value):
+        try:
+            signal.emit(value)
+        except RuntimeError:
+            pass   # uygulama kapanırken iş bitti; sonucu alacak kimse yok
 
 
 def instance_key() -> str:
@@ -72,7 +79,11 @@ class Controller(QObject):
         self.signals = Signals()
         self.settings = Settings.load()
         self.settings.save()          # sürüm geçişi yapıldıysa dosyaya yaz
-        self.storage = Storage()
+        from . import vault
+        self.vault = vault.open_vault()
+        self.storage = Storage(vault=self.vault)
+        if self.storage.key_mismatch:
+            QTimer.singleShot(500, self._key_mismatch_dialog)
         self.platform = get_platform()
         self.platform.prepare_app()
         self.palette = theme.apply(app, self.settings.theme)
@@ -89,6 +100,7 @@ class Controller(QObject):
         self.watcher = ClipboardWatcher(self.platform, lambda: self.settings, self)
         self.watcher.captured.connect(self._on_capture)
         self.watcher.skipped.connect(lambda msg: self.toast(msg, "warn"))
+        self.watcher.sensitive_seen.connect(self._schedule_sensitive_clear)
 
         # canlı yazım
         self.live_hook = None
@@ -114,6 +126,10 @@ class Controller(QObject):
         self._reminders = QTimer(self, interval=15_000, timeout=self._check_reminders)
         self._reminders.start()
         QTimer.singleShot(3000, self._check_reminders)
+        QTimer.singleShot(8000, self._index_next_image)
+        QTimer.singleShot(20_000, self.check_for_updates)
+        self._update_timer = QTimer(self, interval=6 * 3600_000, timeout=self.check_for_updates)
+        self._update_timer.start()
 
         for n in self.storage.open_notes():
             self.open_note(n.id)
@@ -135,6 +151,37 @@ class Controller(QObject):
             app.applicationStateChanged.connect(self._app_state_changed)
         if self.settings.show_welcome:
             QTimer.singleShot(400, self._welcome)
+
+    def _key_mismatch_dialog(self):
+        box = QMessageBox(QMessageBox.Warning, "Şifreleme anahtarı bulunamadı",
+                          "ClipDesk verilerin bu cihazın anahtar deposundaki anahtarla şifrelenmişti, ama anahtar "
+                          "bulunamadı ya da değişti. Eski kayıtlar açılamıyor (🔒 olarak görünür).\n\n"
+                          "Şifreli bir yedeğin varsa Ayarlar > Yedekleme > Yedekten geri yükle ile kurtarabilirsin. "
+                          "Ya da eski verileri bir kenara alıp temiz başlayabilirsin.",
+                          QMessageBox.NoButton)
+        restore = box.addButton("Yedekten geri yükle…", QMessageBox.AcceptRole)
+        fresh = box.addButton("Temiz başla", QMessageBox.DestructiveRole)
+        box.addButton("Şimdilik böyle kalsın", QMessageBox.RejectRole)
+        self._activate_self()
+        box.exec()
+        if box.clickedButton() is restore:
+            self.restore_backup()
+        elif box.clickedButton() is fresh:
+            self.start_fresh()
+
+    def start_fresh(self):
+        """Açılamayan eski veritabanını silmeden yana alır ve temiz başlar."""
+        self.shutdown()
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        old = paths.data_dir() / f"acilamayan-{stamp}"
+        old.mkdir(parents=True, exist_ok=True)
+        for name in ("clipdesk.db", "clipdesk.db-wal", "clipdesk.db-shm"):
+            p = paths.data_dir() / name
+            if p.exists():
+                p.rename(old / name)
+        if paths.images_dir().exists():
+            paths.images_dir().rename(old / "images")
+        self.restart()
 
     # ================================================================ genel
     def toast(self, msg: str, kind: str = "info", msec: int = 2600):
@@ -208,6 +255,12 @@ class Controller(QObject):
 
     # ================================================================ pano
     def _on_capture(self, content: ClipContent, png: bytes, source: str):
+        if self.settings.clean_tracking_urls and content.kind in (KIND_TEXT, "html"):
+            cleaned = actions.clean_url(content.text)
+            if cleaned:
+                content = ClipContent(kind=KIND_TEXT, text=cleaned)
+                self.copy_content(content)
+                self.toast("Bağlantıdan izleme parametreleri temizlendi", "info", 2000)
         try:
             store_capture(self.storage, content, png, source)
         except Exception:
@@ -217,6 +270,53 @@ class Controller(QObject):
         if self._captures % 25 == 0:
             self.storage.prune(self.settings.history_max_items, self.settings.history_retention_days)
         self.signals.history_changed.emit()
+        if content.kind == KIND_IMAGE:
+            QTimer.singleShot(1500, self._index_next_image)
+
+    def _schedule_sensitive_clear(self):
+        secs = self.settings.clear_sensitive_seconds
+        if secs <= 0:
+            return
+        serial = self.watcher.serial()
+
+        def clear():
+            if self.watcher.serial() == serial:          # bu arada başka bir şey kopyalanmadıysa
+                from PySide6.QtCore import QMimeData
+                self.watcher.set_clipboard(QMimeData())
+                self.toast("Hassas içerik panodan silindi", "info", 2000)
+
+        QTimer.singleShot(secs * 1000, clear)
+
+    # ---------------------------------------------------------- görsel yazısını aramaya katma
+    def _index_next_image(self):
+        """Görsellerdeki yazıyı arka planda, cihaz üzerinde okuyup aramaya katar (birer birer)."""
+        if (getattr(self, "_indexing", False) or not self.settings.ocr_index_images
+                or not self.platform.supports_ocr or self.quitting):
+            return
+        todo = self.storage.images_without_ocr(limit=1)
+        if not todo:
+            return
+        item = todo[0]
+        path = self.storage.image_temp_copy(item.content.image_path)
+        if path is None:
+            self.storage.set_ocr_text(item.id, "")
+            QTimer.singleShot(200, self._index_next_image)
+            return
+        self._indexing = True
+
+        def finish(text):
+            try:
+                path.unlink()
+            except OSError:
+                pass
+            self._indexing = False
+            if self.quitting:
+                return
+            self.storage.set_ocr_text(item.id, (text or "").strip())
+            self.signals.history_changed.emit()
+            QTimer.singleShot(800, self._index_next_image)
+
+        self.run_async(lambda: self.platform.ocr_image(str(path)), finish, lambda _m: finish(""))
 
     def clipboard_text(self) -> str:
         t = QGuiApplication.clipboard().text()
@@ -510,6 +610,8 @@ class Controller(QObject):
         self.engine.autocorrect = s.autocorrect_enabled
         self.engine.expand = s.snippet_expansion_enabled
         self._excluded = normalize_apps(s.excluded_apps)
+        from .settings import BROWSERS
+        self._browsers = normalize_apps(BROWSERS)
         want = s.live_typing_enabled and (s.autocorrect_enabled or s.snippet_expansion_enabled)
         if want and not self.live_active:
             hook = self.platform.create_live_hook(self._live_char, self.engine.reset, self.engine.backspace)
@@ -547,6 +649,11 @@ class Controller(QObject):
             self.engine.reset()
             self._live_excluded = app_matches(app_name, self._excluded) or app_name == APP_NAME
         if self._live_excluded or QApplication.activeWindow() is not None:
+            self.engine.reset()
+            return
+        # Parola alanında ya da (isteğe bağlı) tarayıcıda hiçbir şey yapma
+        if self.platform.focused_is_password() or (
+                self.settings.live_skip_browsers and app_matches(app_name, self._browsers)):
             self.engine.reset()
             return
         rep = self.engine.feed(ch)
@@ -639,6 +746,45 @@ class Controller(QObject):
             self._restore_clipboard(backup)
             self.platform.restore_foreground()
 
+    # ================================================================ güncelleme denetimi
+    REPO = "sertacsipka/clipdesk"
+
+    def ask_update_consent(self) -> bool:
+        box = QMessageBox(QMessageBox.Question, "Yeni sürümleri denetle",
+                          "Açarsan ClipDesk günde bir kez GitHub'a bağlanıp son sürüm numarasını okur. Hiçbir kişisel "
+                          "veri ya da pano içeriği gönderilmez; yeni sürüm kendiliğinden indirilmez, yalnızca haber verilir."
+                          "\n\nAçılsın mı?")
+        box.setStandardButtons(QMessageBox.Yes | QMessageBox.No)
+        box.button(QMessageBox.Yes).setText("Aç")
+        box.button(QMessageBox.No).setText("Vazgeç")
+        self._activate_self()
+        return box.exec() == QMessageBox.Yes
+
+    def check_for_updates(self, manual: bool = False):
+        if not manual:
+            if not self.settings.update_check_enabled or time.time() - self.settings.last_update_check < 86400:
+                return
+        from . import updates
+
+        def done(result):
+            self.settings.last_update_check = int(time.time())
+            self.save_settings()
+            latest, url = result
+            if latest and updates.is_newer(latest, __version__):
+                msg = f"ClipDesk {latest} yayımlandı (sende {__version__}). Sürümler sayfasından indirebilirsin."
+                self.toast(msg, "spark", 7000)
+                if QSystemTrayIcon.supportsMessages():
+                    self.tray.showMessage("Yeni ClipDesk sürümü", msg, icons.app_icon(), 8000)
+                self._update_url = url
+            elif manual:
+                self.toast(f"En son sürümü kullanıyorsun ({__version__})")
+
+        def fail(msg):
+            if manual:
+                self.toast(f"Sürüm denetlenemedi: {msg}", "error", 4000)
+
+        self.run_async(lambda: updates.latest_release(self.REPO), done, fail)
+
     # ================================================================ çeviri
     def ask_translate_consent(self) -> bool:
         box = QMessageBox(QMessageBox.Question, "Çeviriyi aç",
@@ -706,11 +852,11 @@ class Controller(QObject):
         if not self.platform.supports_ocr:
             self.toast("Bu sistemde metin okuma desteklenmiyor", "warn")
             return
-        path = self.storage.image_file(image_name)
+        path = self.storage.image_temp_copy(image_name)   # şifresiz geçici kopya; okununca silinir
         if path is None:
             self.toast("Görsel bulunamadı", "error")
             return
-        self._run_ocr(path, delete_after=False)
+        self._run_ocr(path, delete_after=True)
 
     def _run_ocr(self, path, delete_after: bool):
         self.toast("Metin okunuyor…", "spark", 1500)

@@ -2,6 +2,8 @@
 
 Güvenlik önlemleri:
 - Tüm sorgular parametrelidir (SQL enjeksiyonu yok).
+- Anahtar deposu varsa (macOS Anahtar Zinciri / Windows DPAPI) metin alanları ve görsel
+  dosyaları AES-256-GCM ile şifrelenir; tekrar algılama özetleri anahtarlıdır (HMAC).
 - PRAGMA secure_delete: silinen kayıtların içeriği diskte üzerine yazılır.
 - Veritabanı ve görseller yalnızca kullanıcıya açık klasördedir (0600/0700).
 - Görsel dosya adları rastgeledir; dışarıdan gelen bir yol asla açılmaz.
@@ -20,25 +22,38 @@ from typing import Iterable, List, Optional
 
 from . import paths
 from .models import ClipContent, ClipItem, Note, Slot, Snippet
+from .vault import Vault, VaultError
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 _IMAGE_NAME = re.compile(r"^[0-9a-f]{32}\.png$")
 
+# Şifrelenen sütunlar
+_ENC = {
+    "clips": ("text", "html", "files_json", "source_app", "ocr_text"),
+    "slots": ("text", "html", "files_json", "label"),
+    "snippets": ("title", "text", "abbreviation", "folder"),
+    "notes": ("title", "body"),
+}
 
-def content_hash(c: ClipContent, image_bytes: bytes = b"") -> str:
-    h = hashlib.sha256()
-    h.update(c.kind.encode())
-    h.update(b"\0" + c.text.encode("utf-8", "replace"))
-    h.update(b"\0" + "\n".join(c.files).encode("utf-8", "replace"))
+
+def _hash_payload(c: ClipContent, image_bytes: bytes = b"") -> bytes:
+    parts = [c.kind.encode(), c.text.encode("utf-8", "replace"), "\n".join(c.files).encode("utf-8", "replace")]
     if image_bytes:
-        h.update(b"\0" + hashlib.sha256(image_bytes).digest())
-    return h.hexdigest()
+        parts.append(hashlib.sha256(image_bytes).digest())
+    return b"\0".join(parts)
+
+
+def content_hash(c: ClipContent, image_bytes: bytes = b"", vault: Optional[Vault] = None) -> str:
+    payload = _hash_payload(c, image_bytes)
+    return vault.mac(payload) if vault else hashlib.sha256(payload).hexdigest()
 
 
 class Storage:
-    def __init__(self, db_file: Optional[Path] = None, image_dir: Optional[Path] = None):
+    def __init__(self, db_file: Optional[Path] = None, image_dir: Optional[Path] = None,
+                 vault: Optional[Vault] = None):
         self.db_file = Path(db_file or paths.db_path())
         self.image_dir = Path(image_dir or paths.images_dir())
+        self.v = vault
         paths.ensure_private_dir(self.image_dir)
         self.db = sqlite3.connect(str(self.db_file))
         self.db.row_factory = sqlite3.Row
@@ -49,6 +64,9 @@ class Storage:
         self._migrate()
         for suffix in ("-wal", "-shm"):
             paths.restrict_file(Path(str(self.db_file) + suffix))
+        self.key_mismatch = self._check_key()
+        if self.v and not self.key_mismatch and self.get_meta("encrypted") != "1":
+            self.encrypt_existing()
 
     # ------------------------------------------------------------------ şema
     def _migrate(self) -> None:
@@ -119,6 +137,25 @@ class Storage:
                 self.db.execute("ALTER TABLE notes ADD COLUMN repeat TEXT NOT NULL DEFAULT ''")
             self.db.execute("PRAGMA user_version=2")
             self.db.commit()
+        if version < 3:
+            # 3: görsellerdeki yazı (aramada kullanılır), şifreleme bilgisi
+            cols = {r[1] for r in self.db.execute("PRAGMA table_info(clips)")}
+            if cols and "ocr_text" not in cols:
+                self.db.execute("ALTER TABLE clips ADD COLUMN ocr_text TEXT NOT NULL DEFAULT ''")
+            if cols and "ocr_done" not in cols:
+                self.db.execute("ALTER TABLE clips ADD COLUMN ocr_done INTEGER NOT NULL DEFAULT 0")
+            self.db.execute("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+            self.db.execute("PRAGMA user_version=3")
+            self.db.commit()
+
+    def get_meta(self, key: str) -> str:
+        r = self.db.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
+        return r[0] if r else ""
+
+    def set_meta(self, key: str, value: str) -> None:
+        self.db.execute("INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                        (key, value))
+        self.db.commit()
 
     def close(self) -> None:
         try:
@@ -127,21 +164,95 @@ class Storage:
         except sqlite3.Error:
             pass
 
+    # ------------------------------------------------------------------ şifreleme
+    @property
+    def encrypted(self) -> bool:
+        return self.v is not None and self.get_meta("encrypted") == "1"
+
+    def _check_key(self) -> bool:
+        """Veritabanı başka bir anahtarla şifrelendiyse True (veriler açılamaz)."""
+        fp = self.get_meta("key_fp")
+        if not fp:
+            return False
+        return self.v is None or self.v.fingerprint() != fp
+
+    def _e(self, text: str) -> str:
+        return self.v.enc(text) if self.v else text
+
+    def _d(self, text: str) -> str:
+        if not self.v:
+            return text
+        try:
+            return self.v.dec(text)
+        except VaultError:
+            return "🔒"
+
+    def encrypt_existing(self) -> None:
+        """Şifrelenmemiş eski verileri şifreler ve düz metin kalıntılarını diskten temizler."""
+        assert self.v is not None
+        for table, cols in _ENC.items():
+            key = "id" if table != "slots" else "number"
+            for r in self.db.execute(f"SELECT * FROM {table}").fetchall():
+                values = [self.v.enc(self.v.dec(r[c])) if r[c] and not str(r[c]).startswith("e1:") else r[c]
+                          for c in cols]
+                sets = ", ".join(f"{c}=?" for c in cols)
+                self.db.execute(f"UPDATE {table} SET {sets} WHERE {key}=?", (*values, r[key]))
+        # tekrar algılama özetlerini anahtarlı hale getir
+        for r in self.db.execute("SELECT id FROM clips").fetchall():
+            item = self.get_clip(r["id"])
+            img = self.image_bytes(item.content.image_path) if item.content.image_path else b""
+            self.db.execute("UPDATE clips SET hash=? WHERE id=?", (content_hash(item.content, img, self.v), r["id"]))
+        self.db.commit()
+        for p in self.image_dir.glob("*.png"):
+            data = p.read_bytes()
+            if not data.startswith(b"CDE1"):
+                self._write_private(p, self.v.enc_bytes(data))
+        self.set_meta("key_fp", self.v.fingerprint())
+        self.set_meta("encrypted", "1")
+        self.db.execute("VACUUM")                       # boş sayfalardaki eski düz metni de at
+        self.db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+
+    @staticmethod
+    def _write_private(path: Path, data: bytes) -> None:
+        tmp = path.with_name(path.name + ".tmp")
+        with open(tmp, "wb") as fh:
+            fh.write(data)
+        paths.restrict_file(tmp)
+        os.replace(tmp, path)
+
     # --------------------------------------------------------------- görseller
     def save_image(self, png_bytes: bytes) -> str:
         name = uuid.uuid4().hex + ".png"
-        p = self.image_dir / name
-        with open(p, "wb") as fh:
-            fh.write(png_bytes)
-        paths.restrict_file(p)
+        self._write_private(self.image_dir / name, self.v.enc_bytes(png_bytes) if self.v else png_bytes)
         return name
 
     def image_file(self, name: str) -> Optional[Path]:
-        """Yalnızca kendi ürettiğimiz biçimdeki dosya adlarını çözer (yol geçişi yok)."""
+        """Yalnızca kendi ürettiğimiz biçimdeki dosya adlarını çözer (yol geçişi yok). Dosya şifreli olabilir."""
         if not name or not _IMAGE_NAME.match(name):
             return None
         p = self.image_dir / name
         return p if p.is_file() else None
+
+    def image_bytes(self, name: str) -> bytes:
+        p = self.image_file(name)
+        if p is None:
+            return b""
+        data = p.read_bytes()
+        if self.v:
+            try:
+                return self.v.dec_bytes(data)
+            except VaultError:
+                return b""
+        return data
+
+    def image_temp_copy(self, name: str) -> Optional[Path]:
+        """Dış bir araca (OCR) vermek için görselin şifresiz geçici kopyası. Kullanan siler."""
+        data = self.image_bytes(name)
+        if not data:
+            return None
+        p = paths.temp_dir() / f"{uuid.uuid4().hex}.png"
+        self._write_private(p, data)
+        return p
 
     def _delete_image_if_unused(self, name: str) -> None:
         if not name or not _IMAGE_NAME.match(name):
@@ -169,26 +280,28 @@ class Storage:
         return removed
 
     # ----------------------------------------------------------------- geçmiş
-    @staticmethod
-    def _row_content(r: sqlite3.Row) -> ClipContent:
+    def _row_content(self, r: sqlite3.Row) -> ClipContent:
         try:
-            files = json.loads(r["files_json"]) or []
+            files = json.loads(self._d(r["files_json"]) or "[]") or []
         except ValueError:
             files = []
-        return ClipContent(kind=r["kind"], text=r["text"], html=r["html"], image_path=r["image_path"],
-                           files=[str(f) for f in files])
+        return ClipContent(kind=r["kind"], text=self._d(r["text"]), html=self._d(r["html"]),
+                           image_path=r["image_path"], files=[str(f) for f in files])
 
     def _row_clip(self, r: sqlite3.Row) -> ClipItem:
-        return ClipItem(id=r["id"], content=self._row_content(r), source_app=r["source_app"],
+        item = ClipItem(id=r["id"], content=self._row_content(r), source_app=self._d(r["source_app"]),
                         created_at=r["created_at"], last_used_at=r["last_used_at"],
                         pinned=bool(r["pinned"]), use_count=r["use_count"])
+        item.ocr_text = self._d(r["ocr_text"]) if "ocr_text" in r.keys() else ""
+        return item
 
     def add_clip(self, c: ClipContent, source_app: str = "", digest: str = "") -> int:
         now = time.time()
-        digest = digest or content_hash(c)
+        digest = digest or content_hash(c, vault=self.v)
         row = self.db.execute("SELECT id, image_path FROM clips WHERE hash=?", (digest,)).fetchone()
         if row:
-            self.db.execute("UPDATE clips SET last_used_at=?, source_app=? WHERE id=?", (now, source_app, row["id"]))
+            self.db.execute("UPDATE clips SET last_used_at=?, source_app=? WHERE id=?",
+                            (now, self._e(source_app), row["id"]))
             self.db.commit()
             if c.image_path and c.image_path != row["image_path"]:
                 self._delete_image_if_unused(c.image_path)
@@ -196,7 +309,8 @@ class Storage:
         cur = self.db.execute(
             "INSERT INTO clips (kind, text, html, image_path, files_json, source_app, hash, created_at, last_used_at)"
             " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (c.kind, c.text, c.html, c.image_path, json.dumps(c.files, ensure_ascii=False), source_app, digest, now, now),
+            (c.kind, self._e(c.text), self._e(c.html), c.image_path,
+             self._e(json.dumps(c.files, ensure_ascii=False)), self._e(source_app), digest, now, now),
         )
         self.db.commit()
         return cur.lastrowid
@@ -209,18 +323,24 @@ class Storage:
     }
 
     def list_clips(self, query: str = "", limit: int = 500, kind: str = "") -> List[ClipItem]:
-        """kind: '' (hepsi) | text | image | files | pinned"""
-        where, params = [], []
-        if query:
-            like = "%" + query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
-            where.append("(text LIKE ? ESCAPE '\\' OR files_json LIKE ? ESCAPE '\\' OR source_app LIKE ? ESCAPE '\\')")
-            params += [like, like, like]
+        """kind: '' (hepsi) | text | image | files | pinned. Arama, şifre çözüldükten sonra bellekte yapılır."""
+        where = []
         if kind:
             where.append(self.KIND_FILTERS[kind])   # sabit sözlükten; kullanıcı metni SQL'e girmez
         sql = "SELECT * FROM clips" + (" WHERE " + " AND ".join(where) if where else "")
-        sql += " ORDER BY pinned DESC, last_used_at DESC LIMIT ?"
-        rows = self.db.execute(sql, (*params, limit))
-        return [self._row_clip(r) for r in rows]
+        sql += " ORDER BY pinned DESC, last_used_at DESC"
+        if not query:
+            return [self._row_clip(r) for r in self.db.execute(sql + " LIMIT ?", (limit,))]
+        q = query.casefold()
+        out = []
+        for r in self.db.execute(sql):
+            item = self._row_clip(r)
+            hay = "\n".join((item.content.text, "\n".join(item.content.files), item.source_app, item.ocr_text))
+            if q in hay.casefold():
+                out.append(item)
+                if len(out) >= limit:
+                    break
+        return out
 
     def get_clip(self, clip_id: int) -> Optional[ClipItem]:
         r = self.db.execute("SELECT * FROM clips WHERE id=?", (clip_id,)).fetchone()
@@ -233,6 +353,15 @@ class Storage:
     def set_pinned(self, clip_id: int, pinned: bool) -> None:
         self.db.execute("UPDATE clips SET pinned=? WHERE id=?", (int(pinned), clip_id))
         self.db.commit()
+
+    def set_ocr_text(self, clip_id: int, text: str) -> None:
+        self.db.execute("UPDATE clips SET ocr_text=?, ocr_done=1 WHERE id=?", (self._e(text[:20000]), clip_id))
+        self.db.commit()
+
+    def images_without_ocr(self, limit: int = 20) -> List[ClipItem]:
+        rows = self.db.execute("SELECT * FROM clips WHERE kind='image' AND ocr_done=0 ORDER BY last_used_at DESC LIMIT ?",
+                               (limit,))
+        return [self._row_clip(r) for r in rows]
 
     def delete_clip(self, clip_id: int) -> None:
         r = self.db.execute("SELECT image_path FROM clips WHERE id=?", (clip_id,)).fetchone()
@@ -267,7 +396,7 @@ class Storage:
         r = self.db.execute("SELECT * FROM slots WHERE number=?", (number,)).fetchone()
         if not r:
             return Slot(number=number)
-        return Slot(number=number, content=self._row_content(r), label=r["label"], updated_at=r["updated_at"])
+        return Slot(number=number, content=self._row_content(r), label=self._d(r["label"]), updated_at=r["updated_at"])
 
     def list_slots(self) -> List[Slot]:
         return [self.get_slot(i) for i in range(1, 10)]
@@ -284,7 +413,8 @@ class Storage:
             " ON CONFLICT(number) DO UPDATE SET kind=excluded.kind, text=excluded.text, html=excluded.html,"
             " image_path=excluded.image_path, files_json=excluded.files_json, label=excluded.label,"
             " updated_at=excluded.updated_at",
-            (number, c.kind, c.text, c.html, c.image_path, json.dumps(c.files, ensure_ascii=False), label, time.time()),
+            (number, c.kind, self._e(c.text), self._e(c.html), c.image_path,
+             self._e(json.dumps(c.files, ensure_ascii=False)), self._e(label), time.time()),
         )
         self.db.commit()
         if old.content.image_path and old.content.image_path != c.image_path:
@@ -301,9 +431,11 @@ class Storage:
 
     # ----------------------------------------------------------- hazır metinler
     def list_snippets(self, query: str = "") -> List[Snippet]:
-        rows = self.db.execute("SELECT * FROM snippets ORDER BY folder, sort_order, title COLLATE NOCASE").fetchall()
-        out = [Snippet(id=r["id"], title=r["title"], text=r["text"], abbreviation=r["abbreviation"],
-                       folder=r["folder"], sort_order=r["sort_order"], updated_at=r["updated_at"]) for r in rows]
+        rows = self.db.execute("SELECT * FROM snippets").fetchall()
+        out = [Snippet(id=r["id"], title=self._d(r["title"]), text=self._d(r["text"]),
+                       abbreviation=self._d(r["abbreviation"]), folder=self._d(r["folder"]),
+                       sort_order=r["sort_order"], updated_at=r["updated_at"]) for r in rows]
+        out.sort(key=lambda s: (s.folder.casefold(), s.sort_order, s.title.casefold()))
         if query:
             q = query.casefold()
             out = [s for s in out if q in s.title.casefold() or q in s.text.casefold() or q in s.abbreviation.casefold()]
@@ -311,17 +443,16 @@ class Storage:
 
     def save_snippet(self, s: Snippet) -> int:
         now = time.time()
+        vals = (self._e(s.title), self._e(s.text), self._e(s.abbreviation), self._e(s.folder), s.sort_order, now)
         if s.id:
             self.db.execute(
                 "UPDATE snippets SET title=?, text=?, abbreviation=?, folder=?, sort_order=?, updated_at=? WHERE id=?",
-                (s.title, s.text, s.abbreviation, s.folder, s.sort_order, now, s.id),
-            )
+                (*vals, s.id))
             self.db.commit()
             return s.id
         cur = self.db.execute(
             "INSERT INTO snippets (title, text, abbreviation, folder, sort_order, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
-            (s.title, s.text, s.abbreviation, s.folder, s.sort_order, now),
-        )
+            vals)
         self.db.commit()
         return cur.lastrowid
 
@@ -336,10 +467,9 @@ class Storage:
     _NOTE_COLS = ("title", "body", "color", "x", "y", "w", "h", "on_top", "is_open",
                   "remind_at", "reminded", "archived", "repeat")
 
-    @staticmethod
-    def _row_note(r: sqlite3.Row) -> Note:
-        return Note(id=r["id"], title=r["title"], body=r["body"], color=r["color"], x=r["x"], y=r["y"],
-                    w=r["w"], h=r["h"], on_top=bool(r["on_top"]), is_open=bool(r["is_open"]),
+    def _row_note(self, r: sqlite3.Row) -> Note:
+        return Note(id=r["id"], title=self._d(r["title"]), body=self._d(r["body"]), color=r["color"], x=r["x"],
+                    y=r["y"], w=r["w"], h=r["h"], on_top=bool(r["on_top"]), is_open=bool(r["is_open"]),
                     remind_at=r["remind_at"], reminded=bool(r["reminded"]), archived=bool(r["archived"]),
                     repeat=r["repeat"] if "repeat" in r.keys() else "",
                     created_at=r["created_at"], updated_at=r["updated_at"])
@@ -361,6 +491,7 @@ class Storage:
         n.updated_at = now
         values = [getattr(n, c) for c in self._NOTE_COLS]
         values = [int(v) if isinstance(v, bool) else v for v in values]
+        values[0], values[1] = self._e(values[0]), self._e(values[1])
         if n.id:
             sets = ", ".join(f"{c}=?" for c in self._NOTE_COLS)
             self.db.execute(f"UPDATE notes SET {sets}, updated_at=? WHERE id=?", (*values, now, n.id))

@@ -119,6 +119,9 @@ class Panel(QWidget):
         self.refresh_icons()
         self.show_page("history")
         self.update_status()
+        from .widgets import label_icon_buttons
+        label_icon_buttons(self)
+        self.search.setAccessibleName("Ara")
 
     def refresh_icons(self):
         p = theme.current()

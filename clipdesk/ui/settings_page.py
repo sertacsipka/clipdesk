@@ -65,6 +65,13 @@ class SettingsPage(QWidget):
         self.t_restore = Toggle(s.restore_clipboard_after_paste)
         self.t_restore.toggled.connect(lambda v: self._set("restore_clipboard_after_paste", v))
         self.sp_img = self._spin(1, 50, s.max_image_mb, 1, "max_image_mb", " MB")
+        self.t_clean = Toggle(s.clean_tracking_urls)
+        self.t_clean.toggled.connect(lambda v: self._set("clean_tracking_urls", v))
+        self.sp_clear = self._spin(0, 600, s.clear_sensitive_seconds, 15, "clear_sensitive_seconds", " sn")
+        self.sp_clear.setSpecialValueText("Kapalı")
+        self.t_ocr_index = Toggle(s.ocr_index_images)
+        self.t_ocr_index.setEnabled(ctl.platform.supports_ocr)
+        self.t_ocr_index.toggled.connect(lambda v: self._set("ocr_index_images", v))
         btn_clear = QPushButton(icons.icon("trash", p.danger), "  Geçmişi temizle")
         btn_clear.setObjectName("Danger")
         btn_clear.clicked.connect(self._clear_history)
@@ -83,6 +90,15 @@ class SettingsPage(QWidget):
             self._row("Yapıştırdıktan sonra panoyu geri yükle", "Yuva ya da geçmişten yapıştırınca önceki pano içeriği geri gelir",
                       self.t_restore),
             self._row("En büyük görsel", "Bundan büyük görseller geçmişe alınmaz", self.sp_img),
+            self._row("Bağlantılardan izleme parametrelerini temizle",
+                      "Kopyaladığın bağlantıdaki utm_*, fbclid, gclid gibi takip ekleri çıkarılır; bağlantı aynı yere gider.",
+                      self.t_clean),
+            self._row("Hassas içeriği panodan sil",
+                      "Parola yöneticisinden ya da kart/IBAN gibi hassas bir içerik kopyalanınca, bu süre sonunda pano "
+                      "boşaltılır (bu arada başka bir şey kopyalarsan dokunulmaz).", self.sp_clear),
+            self._row("Görsellerdeki yazıyı aramaya kat",
+                      "Geçmişteki görsellerin yazısı arka planda, cihaz üzerinde okunur ve aranabilir olur.",
+                      self.t_ocr_index),
             label("Bu uygulamalardan kopyalananlar geçmişe hiç yazılmaz (her satıra bir ad; adın içinde geçmesi yeter):",
                   "Muted", wrap=True),
             self.hist_excluded, hbox(btn_hist_ex, None, btn_clear, spacing=8)]))
@@ -119,6 +135,8 @@ class SettingsPage(QWidget):
         self.t_auto.toggled.connect(lambda v: self._set("autocorrect_enabled", v, live=True))
         self.t_expand = Toggle(s.snippet_expansion_enabled)
         self.t_expand.toggled.connect(lambda v: self._set("snippet_expansion_enabled", v, live=True))
+        self.t_browsers = Toggle(s.live_skip_browsers)
+        self.t_browsers.toggled.connect(lambda v: self._set("live_skip_browsers", v, live=True))
         self.excluded = QPlainTextEdit("\n".join(s.excluded_apps))
         self.excluded.setFixedHeight(96)
         btn_ex = QPushButton("Listeyi kaydet")
@@ -132,6 +150,9 @@ class SettingsPage(QWidget):
             self._row("Canlı yazımı aç", "Klavye izleme izni gerektirir", self.t_live),
             self._row("Yazım yanlışlarını düzelt", "örn. herkez → herkes, şuan → şu an", self.t_auto),
             self._row("Kısaltmaları aç", "örn. /imza yazıp boşluk → e-posta imzan", self.t_expand),
+            self._row("Tarayıcılarda çalışmasın",
+                      "Windows, web sayfalarındaki parola alanlarını uygulamalara bildirmez; açık kalması önerilir. "
+                      "Klasik Windows parola kutuları her zaman atlanır.", self.t_browsers),
             label("Canlı yazımın hiç çalışmayacağı uygulamalar (her satıra bir ad):", "Muted"),
             self.excluded, hbox(None, btn_ex)]))
 
@@ -185,11 +206,18 @@ class SettingsPage(QWidget):
         self.t_login = Toggle(s.start_at_login)
         self.t_login.setEnabled(frozen)
         self.t_login.toggled.connect(self._login_toggled)
+        self.t_updates = Toggle(s.update_check_enabled)
+        self.t_updates.toggled.connect(self._updates_toggled)
+        btn_check_now = QPushButton("Şimdi denetle")
+        btn_check_now.clicked.connect(lambda: self.ctl.check_for_updates(manual=True))
         btn_data = QPushButton(icons.icon("folder", p.text), "  Veri klasörünü aç")
         btn_data.clicked.connect(self.ctl.open_data_folder)
         lay.addWidget(self._section("power", "Sistem", [
             self._row("Bilgisayar açılınca başlat", "" if frozen else "Yalnızca kurulu uygulamada kullanılabilir",
                       self.t_login),
+            self._row("Yeni sürümleri denetle",
+                      "Günde bir kez GitHub'daki son sürüm numarasına bakar; yeni sürüm varsa haber verir, kendiliğinden "
+                      "indirmez. İsteğe bağlı; açıkken GitHub'a bağlanılır.", hbox(btn_check_now, self.t_updates, spacing=8)),
             hbox(None, btn_data)]))
 
         # ---------------------------------------------------------- yedekleme
@@ -203,7 +231,14 @@ class SettingsPage(QWidget):
             hbox(btn_backup, btn_restore, None, spacing=8)]))
 
         # ---------------------------------------------------------- gizlilik
+        if self.ctl.storage.encrypted:
+            enc_line = ("• Veriler diskte AES-256 ile şifreli; anahtar "
+                        + ("Anahtar Zinciri'nde" if IS_MAC else "Windows'un kullanıcı anahtar deposunda (DPAPI)")
+                        + " duruyor.\n")
+        else:
+            enc_line = "• Bu sistemde anahtar deposu kullanılamadığı için veriler diskte şifresiz.\n"
         lay.addWidget(self._section("shield", "Gizlilik ve güvenlik", [label(
+            enc_line +
             "• Tüm veriler bu bilgisayarda, yalnızca senin kullanıcı hesabının okuyabildiği klasörde tutulur.\n"
             "• İnternete çıkan tek özellik isteğe bağlı Google Çeviri'dir; Mac'te çeviri cihaz içinde de yapılabilir. "
             "Reklam, takip ya da otomatik güncelleme yoktur.\n"
@@ -340,6 +375,14 @@ class SettingsPage(QWidget):
         names = [ln.strip() for ln in self.hist_excluded.toPlainText().splitlines() if ln.strip()]
         self._set("history_excluded_apps", names[:200])
         self.ctl.toast("Liste kaydedildi")
+
+    def _updates_toggled(self, on: bool):
+        if on and not self.ctl.ask_update_consent():
+            self.t_updates.blockSignals(True)
+            self.t_updates.setChecked(False)
+            self.t_updates.blockSignals(False)
+            return
+        self._set("update_check_enabled", on)
 
     def _engine_changed(self):
         self._set("translate_engine", self.engine.currentData())
