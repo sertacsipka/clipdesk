@@ -4,7 +4,7 @@ version = "2.1.0"
 description = "Pano geçmişi, yuvalar, hazır metinler, yapışkan notlar ve Türkçe yazım yardımcısı (macOS + Windows)"
 requires-python = ">=3.9"
 dependencies = [
-    "PySide6-Essentials==6.10.3",
+    "PySide6-Essentials==6.12.1",
     "cryptography==51.0.1",
     "pyobjc-core==11.1; sys_platform == 'darwin'",
     "pyobjc-framework-Cocoa==11.1; sys_platform == 'darwin'",
