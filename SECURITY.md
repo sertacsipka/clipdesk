@@ -32,7 +32,9 @@ varsayılan olarak en az yetkiyle çalışır ve hiçbir veri bilgisayardan çı
 | Konu | Eski ClipDesk (1.x, Windows) | ClipDesk 2 |
 |---|---|---|
 | Klavye izleme | Canlı yazım için her zaman düşük seviyeli klavye kancası | **Kapalı gelir**; açık rıza ister, tepsiden tek tıkla kapanır. Kısayollar kancasız çalışır (`RegisterHotKey` / Carbon). |
-| Fare izleme | Metin seçimini algılamak için genel fare kancası | **Kaldırıldı.** Yerine “Seçili metin işlemleri” kısayolu geldi. Canlı yazım açıkken yalnızca tıklamalar, tamponu sıfırlamak için dinlenir. |
+| Fare izleme | Metin seçimini algılamak için genel fare kancası, seçilen metin hemen okunuyordu | Yalnız **tıklama konumları** izlenir (seçim balonu ve tekere çift tık menüsü için; Windows'ta varsayılan açık, macOS'ta kapalı, Ayarlar'dan kapanır). Seçili metin, balona **tıklanana kadar okunmaz**; parola alanlarında ve dışlanan uygulamalarda balon çıkmaz. Başka programların ürettiği (enjekte) tıklamalar yok sayılır. |
+| Canlı öneri kartı | — | Canlı yazım açıkken yalnız son satır (en çok 400 karakter) **bellekte** tutulur; Enter, tıklama, uygulama değişimi ya da 60 sn sessizlikte silinir. Düzeltme geri silip yeniden yazarak yapılır, pano kullanılmaz. `Ctrl+Space` yalnız kart açıkken kaydedilir. |
+| Ham pano biçimleri | — | RTF, Excel (Biff12 / XML Spreadsheet) gibi biçimler sıkıştırılıp diğer verilerle aynı anahtarla şifrelenir. OLE/canlı bağlantı biçimleri ve pano gizlilik işaretleri hiç saklanmaz. Yerel görseller ancak dosya imzası görsel olduğu doğrulanırsa gömülür. |
 | OCR komutu | Görsel yolu PowerShell betiğine metin olarak ekleniyordu (komut enjeksiyonu riski) | Yol **ortam değişkeniyle** aktarılır; PowerShell tam yolundan, `-NoProfile -NonInteractive` ile çağrılır. |
 | Parola yöneticileri | Ayrım yok | Gizli işaretli pano içerikleri (macOS `org.nspasteboard.ConcealedType`, Windows `ExcludeClipboardContentFromMonitorProcessing`) **hiç kaydedilmez**. |
 | Hassas veri | Ayrım yok | Kart no (Luhn), IBAN (mod-97), T.C. kimlik no, özel anahtar ve API jetonları geçmişe yazılmaz. |
