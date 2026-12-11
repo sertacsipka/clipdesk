@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import time
 from dataclasses import dataclass, field
-from typing import List, Optional
+from typing import Dict, List, Optional
 
 KIND_TEXT = "text"
 KIND_HTML = "html"
@@ -18,6 +18,9 @@ class ClipContent:
     html: str = ""
     image_path: str = ""          # images/ klasöründeki PNG dosyasının adı
     files: List[str] = field(default_factory=list)
+    # Uygulamaya özgü ham pano biçimleri (RTF, Excel Biff12/XML Spreadsheet, Word…): ad -> bayt.
+    # Yapıştırırken birebir geri basılır; "düz yapıştır"da kullanılmaz.
+    formats: Dict[str, bytes] = field(default_factory=dict)
 
     def is_empty(self) -> bool:
         return not (self.text or self.html or self.image_path or self.files)
@@ -50,6 +53,8 @@ class Slot:
     content: ClipContent = field(default_factory=ClipContent)
     label: str = ""
     updated_at: float = 0.0
+    pinned: bool = False          # sabit yuva: kısayolla/panodan üzerine yazılmaz
+    can_undo: bool = False        # önceki içerik geri alınabilir
 
 
 @dataclass
@@ -60,6 +65,8 @@ class Snippet:
     abbreviation: str = ""        # örn. ";imza" — canlı yazımda boşluk ile açılır
     folder: str = ""
     sort_order: int = 0
+    html: str = ""                # biçimli metin (boşsa düz metin)
+    formats: Dict[str, bytes] = field(default_factory=dict)   # panodan alınmış ham biçimler
     updated_at: float = field(default_factory=time.time)
 
 

@@ -107,6 +107,8 @@ class Controller(QObject):
         self.live_active = False
         self.engine = LiveEngine(snippet_lookup=self._snippet_lookup)
         self._snippet_index = {}
+        self._snippet_by_abbr = {}
+        self._last_expansion = None
         self._live_app = None
         self._live_excluded = False
         self._last_key = 0.0
@@ -341,9 +343,11 @@ class Controller(QObject):
             backup = clone_mime(QGuiApplication.clipboard().mimeData())
         self.copy_content(content, plain)
         if refocus:
-            if self.panel and self.panel.isVisible():
+            if self.panel and self.panel.isVisible() and not self.settings.keep_panel_open_after_paste:
                 self.panel.hide()
-            self.platform.restore_foreground()
+            # Panel odak almadan tıklandıysa (Windows) yazı yazılan uygulama zaten önde: dokunma.
+            if self.platform.we_are_foreground():
+                self.platform.restore_foreground()
         if not self.platform.supports_paste:
             self.toast("Panoya kopyalandı")
             return
@@ -555,6 +559,10 @@ class Controller(QObject):
         self.paste_content(slot.content, refocus=False)
 
     def save_slot(self, n: int):
+        if self.storage.get_slot(n).pinned:
+            self.toast(f"{n}. yuva sabitlenmiş; önce ★ işaretini kaldır", "warn")
+            return
+
         def got(content, backup, reason=None):
             if reason == "permission":
                 self._permission_toast()
@@ -578,13 +586,48 @@ class Controller(QObject):
 
     # ================================================================ hazır metinler / canlı yazım
     def _rebuild_snippet_index(self):
-        self._snippet_index = build_snippet_index(self.storage.list_snippets())
+        snippets = self.storage.list_snippets()
+        self._snippet_index = build_snippet_index(snippets)
+        self._snippet_by_abbr = {s.abbreviation: s for s in snippets if s.abbreviation}
 
     def _snippet_lookup(self, word: str) -> Optional[str]:
         text = self._snippet_index.get(word)
         if text is None:
             return None
+        self._last_expansion = word
         return actions.expand_placeholders(text, self.clipboard_text())
+
+    def snippet_content(self, snip, values: Optional[dict] = None) -> ClipContent:
+        """Hazır metni yapıştırılacak içeriğe çevirir: yer tutucular doldurulur, biçim korunur."""
+        import html as _html
+        clip = self.clipboard_text()
+        text = actions.expand_placeholders(snip.text, clip)
+        html = actions.expand_placeholders(snip.html, _html.escape(clip)) if snip.html else ""
+        if values:
+            text = actions.fill_fields(text, values)
+            if html:
+                html = actions.fill_fields(html, {k: _html.escape(v) for k, v in values.items()})
+        # Ham biçimler (RTF, Excel…) yer tutucu içeremez; metin değiştiyse onları kullanma
+        formats = dict(snip.formats) if text == snip.text else {}
+        return ClipContent(kind="html" if html else KIND_TEXT, text=text, html=html, formats=formats)
+
+    def paste_snippet(self, snip, from_live: bool = False):
+        from .ui.overlays import FieldsDialog
+        fields = actions.find_fields(snip.text)
+        values = None
+        if fields:
+            if from_live:
+                self.platform.remember_foreground()
+            self._activate_self()
+            dlg = FieldsDialog(fields)
+            if not dlg.exec():
+                self.platform.restore_foreground()
+                return
+            values = dlg.values()
+            refocus = True
+        else:
+            refocus = not from_live
+        self.paste_content(self.snippet_content(snip, values), refocus=refocus)
 
     def set_live_typing(self, on: bool) -> bool:
         if on and not self.live_active:
@@ -656,9 +699,16 @@ class Controller(QObject):
                 self.settings.live_skip_browsers and app_matches(app_name, self._browsers)):
             self.engine.reset()
             return
+        self._last_expansion = None
         rep = self.engine.feed(ch)
         if rep and self.live_hook:
-            if actions.find_fields(rep.text):
+            snip = self._snippet_by_abbr.get(self._last_expansion) if self._last_expansion else None
+            if snip is not None and (snip.html or snip.formats or len(rep.text) > 200 or "\n" in rep.text
+                                     or actions.find_fields(snip.text)):
+                # Biçimli, uzun ya da doldurmalı hazır metin: tuş tuş yazmak yerine kısaltmayı silip yapıştır
+                self.live_hook.type_replacement(rep.backspaces, "")
+                QTimer.singleShot(80, lambda: self.paste_snippet(snip, from_live=True))
+            elif actions.find_fields(rep.text):
                 # Doldurmalı alanı olan hazır metin: kısaltmayı sil, alanları sor, sonra yapıştır.
                 self.live_hook.type_replacement(rep.backspaces, "")
                 text = rep.text
@@ -907,9 +957,31 @@ class Controller(QObject):
         win = NoteWindow(self, note)
         win.closed.connect(lambda nid: self.note_windows.pop(nid, None))
         self.note_windows[note_id] = win
+        self._keep_clear_of_panel(win)
         win.show()
-        win.raise_()
+        self.platform.activate_window(win)
         self.signals.notes_changed.emit()
+
+    def _keep_clear_of_panel(self, win):
+        """Panel her zaman üstte durduğu için, altında kalacak not penceresini panelin yanına taşı.
+
+        (Windows'ta yeni not panelin tam altında, ekranın ortasında açılıyor ve görünmüyordu.)
+        """
+        if not (self.panel and self.panel.isVisible()):
+            return
+        pg = self.panel.frameGeometry()
+        if not pg.intersects(win.frameGeometry()):
+            return
+        screen = QGuiApplication.screenAt(pg.center()) or QGuiApplication.primaryScreen()
+        geo = screen.availableGeometry()
+        w, h = win.width(), win.height()
+        y = max(geo.top() + 10, min(pg.top() + 40, geo.bottom() - h - 10))
+        if pg.right() + w + 12 <= geo.right():
+            win.move(pg.right() + 12, y)
+        elif pg.left() - w - 12 >= geo.left():
+            win.move(pg.left() - w - 12, y)
+        else:
+            self.panel.hide()            # yan tarafta yer yok: notun önünü aç
 
     def new_note(self, body: str = ""):
         n = Note(id=None, body=body, title=body.strip().split("\n", 1)[0][:40] if body else "")
@@ -956,9 +1028,10 @@ class Controller(QObject):
         else:
             self.show_panel()
 
-    def save_as_snippet(self, text: str):
+    def save_as_snippet(self, content):
+        """content: düz metin ya da (biçimi korunacak) ClipContent."""
         self.show_panel("snippets")
-        self.panel.pages["snippets"].prefill(text)
+        self.panel.pages["snippets"].prefill(content)
 
     def open_in_tools(self, text: str):
         self.show_panel("tools")

@@ -259,6 +259,13 @@ class HistoryPage(QWidget):
         idx = self.view.currentIndex()
         return idx.data(Qt.UserRole) if idx.isValid() else None
 
+    def _full(self, item):
+        """Listede ham pano biçimleri (RTF, Excel…) yüklenmez; yapıştırmadan önce eklenir."""
+        c = item.content
+        if c.kind in ("text", "html") and not c.formats:
+            c.formats = self.ctl.storage.clip_formats(item.id)
+        return c
+
     def selected_items(self) -> List[ClipItem]:
         """Seçili öğeler, eskiden yeniye (kopyalanma sırasıyla)."""
         rows = sorted((i.row() for i in self.view.selectionModel().selectedIndexes()), reverse=True)
@@ -304,13 +311,13 @@ class HistoryPage(QWidget):
         item = self.selected()
         if item:
             self.ctl.storage.touch_clip(item.id)
-            self.ctl.paste_content(item.content, plain=plain)
+            self.ctl.paste_content(self._full(item), plain=plain)
 
     def copy_selected(self):
         item = self.selected()
         if item:
             self.ctl.storage.touch_clip(item.id)
-            self.ctl.copy_content(item.content)
+            self.ctl.copy_content(self._full(item))
             self.ctl.toast("Panoya kopyalandı")
 
     def toggle_pin(self):
@@ -332,7 +339,10 @@ class HistoryPage(QWidget):
     def assign_slot(self, n: int):
         item = self.selected()
         if item:
-            self.ctl.storage.set_slot(n, item.content)
+            if self.ctl.storage.get_slot(n).pinned:
+                self.ctl.toast(f"{n}. yuva sabitlenmiş; önce ★ işaretini kaldır", "warn")
+                return
+            self.ctl.storage.set_slot(n, self._full(item))
             self.ctl.signals.slots_changed.emit()
             self.ctl.toast(f"{n}. yuvaya atandı")
 
@@ -348,7 +358,7 @@ class HistoryPage(QWidget):
     def paste_queue(self):
         items = self.selected_items()
         if len(items) > 1:
-            self.ctl.start_paste_queue([it.content for it in items])
+            self.ctl.start_paste_queue([self._full(it) for it in items])
 
     def merge_copy(self):
         items = [it for it in self.selected_items() if it.content.kind not in (KIND_IMAGE, KIND_FILES)]
@@ -388,7 +398,7 @@ class HistoryPage(QWidget):
                         lambda: self.ctl.ocr_stored_image(item.content.image_path))
         if item.content.kind not in (KIND_IMAGE, KIND_FILES):
             m.addAction(icons.icon("snippets", p.text), "Hazır metin olarak kaydet",
-                        lambda: self.ctl.save_as_snippet(item.content.text))
+                        lambda: self.ctl.save_as_snippet(self._full(item)))
             m.addAction(icons.icon("tools", p.text), "Araçlarda aç", lambda: self.ctl.open_in_tools(item.content.text))
         m.addSeparator()
         m.addAction(icons.icon("trash", p.danger), "Sil", self.delete_selected)

@@ -1,9 +1,12 @@
 """Pano okuma/yazma ve değişiklik izleme (Qt)."""
 from __future__ import annotations
 
+import base64
 import logging
+import re
 import time
-from typing import Callable, Optional, Tuple
+from pathlib import Path
+from typing import Callable, Dict, Optional, Tuple
 
 from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QMimeData, QObject, QTimer, QUrl, Signal
 from PySide6.QtGui import QClipboard, QGuiApplication, QImage
@@ -16,6 +19,84 @@ log = logging.getLogger(__name__)
 
 MAX_TEXT_CHARS = 1_000_000
 MAX_HTML_CHARS = 2_000_000
+MAX_FORMAT_BYTES = 16 * 1024 * 1024        # tek bir ham biçim
+MAX_FORMATS_TOTAL = 24 * 1024 * 1024       # bir kopyadaki tüm ham biçimler
+MAX_EMBED_IMAGE = 8 * 1024 * 1024          # HTML'e gömülecek tek yerel görsel
+
+# Kendimiz ayrıca sakladığımız ya da Qt'nin kendisinin ürettiği biçimler
+_STANDARD = {"text/plain", "text/html", "text/uri-list", "application/x-qt-image", "application/x-color"}
+# Kaynak uygulamaya bağlı (OLE) ya da tutamaç tabanlı biçimler: başka zamanda geri basılınca bozuk ya da
+# canlı bağlantı oluşturur. Pano gizlilik işaretleri de saklanmaz.
+_BLOCKED = ("link source", "object descriptor", "ole private data", "embed source", "dataobject", "native",
+            "ownerlink", "objectlink", "metafile", "bitmap", "dib", "shell idlist", "filename", "filecontents",
+            "filegroupdescriptor", "preferred dropeffect", "excludeclipboardcontent", "canincludeinclipboardhistory",
+            "canuploadtocloudclipboard", "clipboard viewer ignore", "concealed", "transient", "x-kde-passwordmanager",
+            "chromium internal source", "chromium web custom", "image/", "tiff", "png", "jfif", "gif")
+
+
+def _format_allowed(name: str) -> bool:
+    if name in _STANDARD:
+        return False
+    low = name.lower()
+    return not any(b in low for b in _BLOCKED)
+
+
+def capture_formats(mime: QMimeData) -> Dict[str, bytes]:
+    """Uygulamaya özgü ham biçimleri (RTF, Excel Biff12 / XML Spreadsheet, CSV…) bayt bayt kopyalar."""
+    out: Dict[str, bytes] = {}
+    total = 0
+    for f in mime.formats():
+        if not _format_allowed(f):
+            continue
+        data = bytes(mime.data(f))
+        if not data or len(data) > MAX_FORMAT_BYTES:
+            continue
+        total += len(data)
+        if total > MAX_FORMATS_TOTAL:
+            break
+        out[f] = data
+    return out
+
+
+_IMG_SRC = re.compile(r"""(<img\b[^>]*?\bsrc\s*=\s*)(["'])(file:[^"']+)\2""", re.IGNORECASE)
+_MAGIC = ((b"\x89PNG\r\n\x1a\n", "image/png"), (b"\xff\xd8\xff", "image/jpeg"), (b"GIF8", "image/gif"),
+          (b"BM", "image/bmp"), (b"RIFF", "image/webp"))
+
+
+def _sniff_image(data: bytes) -> str:
+    for magic, mt in _MAGIC:
+        if data.startswith(magic):
+            if mt == "image/webp" and data[8:12] != b"WEBP":
+                continue
+            return mt
+    return ""
+
+
+def embed_local_images(html: str) -> str:
+    """Mail/Word'den kopyalanan HTML'deki yerel görselleri (file:///…) Base64 data URI olarak gömer.
+
+    Yalnızca gerçekten görsel olan (dosya imzası denetlenen) ve boyut sınırını aşmayan dosyalar okunur;
+    diğer bağlantılara dokunulmaz.
+    """
+    if "file:" not in html:
+        return html
+
+    def repl(m):
+        local = QUrl(m.group(3)).toLocalFile()
+        try:
+            p = Path(local)
+            if not local or not p.is_file() or p.stat().st_size > MAX_EMBED_IMAGE:
+                return m.group(0)
+            data = p.read_bytes()
+        except OSError:
+            return m.group(0)
+        mt = _sniff_image(data)
+        if not mt:
+            return m.group(0)
+        q = m.group(2)
+        return f"{m.group(1)}{q}data:{mt};base64,{base64.b64encode(data).decode('ascii')}{q}"
+
+    return _IMG_SRC.sub(repl, html)
 
 
 def image_to_png(img: QImage) -> bytes:
@@ -48,11 +129,14 @@ def read_mime(mime: QMimeData, max_image_bytes: int) -> Tuple[Optional[ClipConte
         text = mime.text()
         if not text.strip() or len(text) > MAX_TEXT_CHARS:
             return None, b""
+        formats = capture_formats(mime)
         if mime.hasHtml():
             html = mime.html()
             if html and len(html) <= MAX_HTML_CHARS:
-                return ClipContent(kind=KIND_HTML, text=text, html=html), b""
-        return ClipContent(kind=KIND_TEXT, text=text), b""
+                html = embed_local_images(html)
+                if len(html) <= MAX_HTML_CHARS * 4:
+                    return ClipContent(kind=KIND_HTML, text=text, html=html, formats=formats), b""
+        return ClipContent(kind=KIND_TEXT, text=text, formats=formats), b""
     return None, b""
 
 
@@ -69,6 +153,10 @@ def to_mime(c: ClipContent, storage: Optional[Storage] = None, plain: bool = Fal
         mime.setText(c.text)
         if c.kind == KIND_HTML and c.html and not plain:
             mime.setHtml(c.html)
+        if not plain:
+            for name, data in c.formats.items():
+                if _format_allowed(name):          # eski kayıtlarda engellenen biçim varsa bile geri basılmaz
+                    mime.setData(name, QByteArray(data))
     return mime
 
 

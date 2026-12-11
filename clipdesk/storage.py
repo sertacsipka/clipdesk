@@ -17,21 +17,25 @@ import re
 import sqlite3
 import time
 import uuid
+import zlib
+from base64 import b64decode, b64encode
 from pathlib import Path
-from typing import Iterable, List, Optional
+from typing import Dict, Iterable, List, Optional
 
 from . import paths
 from .models import ClipContent, ClipItem, Note, Slot, Snippet
 from .vault import Vault, VaultError
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
+MAX_FORMATS_BYTES = 24 * 1024 * 1024     # bir kayıttaki ham biçimlerin toplam üst sınırı
+SLOT_UNDO_DEPTH = 10
 _IMAGE_NAME = re.compile(r"^[0-9a-f]{32}\.png$")
 
 # Şifrelenen sütunlar
 _ENC = {
     "clips": ("text", "html", "files_json", "source_app", "ocr_text"),
     "slots": ("text", "html", "files_json", "label"),
-    "snippets": ("title", "text", "abbreviation", "folder"),
+    "snippets": ("title", "text", "abbreviation", "folder", "html"),
     "notes": ("title", "body"),
 }
 
@@ -147,6 +151,24 @@ class Storage:
             self.db.execute("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
             self.db.execute("PRAGMA user_version=3")
             self.db.commit()
+        if version < 4:
+            # 4: ham pano biçimleri (RTF, Excel…), biçimli hazır metinler, sabit yuva ve yuva geri alma
+            def add(table, col, decl):
+                cols = {r[1] for r in self.db.execute(f"PRAGMA table_info({table})")}
+                if cols and col not in cols:
+                    self.db.execute(f"ALTER TABLE {table} ADD COLUMN {col} {decl}")
+            add("clips", "formats", "BLOB")
+            add("slots", "formats", "BLOB")
+            add("slots", "pinned", "INTEGER NOT NULL DEFAULT 0")
+            add("snippets", "html", "TEXT NOT NULL DEFAULT ''")
+            add("snippets", "formats", "BLOB")
+            self.db.execute(
+                "CREATE TABLE IF NOT EXISTS slot_history (id INTEGER PRIMARY KEY AUTOINCREMENT,"
+                " number INTEGER NOT NULL, payload BLOB NOT NULL, image_path TEXT NOT NULL DEFAULT '',"
+                " created_at REAL NOT NULL)")
+            self.db.execute("CREATE INDEX IF NOT EXISTS idx_slot_history ON slot_history(number, id)")
+            self.db.execute("PRAGMA user_version=4")
+            self.db.commit()
 
     def get_meta(self, key: str) -> str:
         r = self.db.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
@@ -187,6 +209,48 @@ class Storage:
         except VaultError:
             return "🔒"
 
+    def _eb(self, data: bytes) -> bytes:
+        return self.v.enc_bytes(data) if self.v else data
+
+    def _db(self, data) -> bytes:
+        data = bytes(data or b"")
+        if self.v and data:
+            try:
+                return self.v.dec_bytes(data)
+            except VaultError:
+                return b""
+        return data
+
+    def _pack_formats(self, formats: Dict[str, bytes]):
+        """Ham biçimleri sıkıştırıp (şifreleyerek) tek blob yapar; boşsa NULL."""
+        if not formats:
+            return None
+        doc = {k: b64encode(v).decode("ascii") for k, v in formats.items()}
+        return self._eb(zlib.compress(json.dumps(doc).encode("utf-8"), 6))
+
+    def _unpack_formats(self, blob) -> Dict[str, bytes]:
+        if not blob:
+            return {}
+        try:
+            doc = json.loads(zlib.decompress(self._db(blob)).decode("utf-8"))
+            return {str(k): b64decode(v) for k, v in doc.items()}
+        except (ValueError, zlib.error, TypeError):
+            return {}
+
+    def _pack_content(self, c: ClipContent) -> bytes:
+        doc = {"kind": c.kind, "text": c.text, "html": c.html, "image_path": c.image_path, "files": c.files,
+               "formats": {k: b64encode(v).decode("ascii") for k, v in c.formats.items()}}
+        return self._eb(zlib.compress(json.dumps(doc, ensure_ascii=False).encode("utf-8"), 6))
+
+    def _unpack_content(self, blob) -> Optional[ClipContent]:
+        try:
+            doc = json.loads(zlib.decompress(self._db(blob)).decode("utf-8"))
+        except (ValueError, zlib.error, TypeError):
+            return None
+        return ClipContent(kind=doc.get("kind", "text"), text=doc.get("text", ""), html=doc.get("html", ""),
+                           image_path=doc.get("image_path", ""), files=list(doc.get("files", [])),
+                           formats={k: b64decode(v) for k, v in (doc.get("formats") or {}).items()})
+
     def encrypt_existing(self) -> None:
         """Şifrelenmemiş eski verileri şifreler ve düz metin kalıntılarını diskten temizler."""
         assert self.v is not None
@@ -197,6 +261,16 @@ class Storage:
                           for c in cols]
                 sets = ", ".join(f"{c}=?" for c in cols)
                 self.db.execute(f"UPDATE {table} SET {sets} WHERE {key}=?", (*values, r[key]))
+        # ham biçim blobları ve yuva geçmişi
+        for table, key in (("clips", "id"), ("slots", "number"), ("snippets", "id")):
+            for r in self.db.execute(f"SELECT {key}, formats FROM {table} WHERE formats IS NOT NULL").fetchall():
+                blob = bytes(r["formats"])
+                if not blob.startswith(b"CDE1"):
+                    self.db.execute(f"UPDATE {table} SET formats=? WHERE {key}=?", (self.v.enc_bytes(blob), r[key]))
+        for r in self.db.execute("SELECT id, payload FROM slot_history").fetchall():
+            blob = bytes(r["payload"])
+            if not blob.startswith(b"CDE1"):
+                self.db.execute("UPDATE slot_history SET payload=? WHERE id=?", (self.v.enc_bytes(blob), r["id"]))
         # tekrar algılama özetlerini anahtarlı hale getir
         for r in self.db.execute("SELECT id FROM clips").fetchall():
             item = self.get_clip(r["id"])
@@ -258,8 +332,9 @@ class Storage:
         if not name or not _IMAGE_NAME.match(name):
             return
         used = self.db.execute(
-            "SELECT (SELECT COUNT(*) FROM clips WHERE image_path=?) + (SELECT COUNT(*) FROM slots WHERE image_path=?)",
-            (name, name),
+            "SELECT (SELECT COUNT(*) FROM clips WHERE image_path=?) + (SELECT COUNT(*) FROM slots WHERE image_path=?)"
+            " + (SELECT COUNT(*) FROM slot_history WHERE image_path=?)",
+            (name, name, name),
         ).fetchone()[0]
         if not used:
             try:
@@ -268,7 +343,8 @@ class Storage:
                 pass
 
     def cleanup_orphan_images(self) -> int:
-        used = {r[0] for r in self.db.execute("SELECT image_path FROM clips UNION SELECT image_path FROM slots")}
+        used = {r[0] for r in self.db.execute(
+            "SELECT image_path FROM clips UNION SELECT image_path FROM slots UNION SELECT image_path FROM slot_history")}
         removed = 0
         for p in self.image_dir.glob("*.png"):
             if p.name not in used:
@@ -285,8 +361,9 @@ class Storage:
             files = json.loads(self._d(r["files_json"]) or "[]") or []
         except ValueError:
             files = []
+        formats = self._unpack_formats(r["formats"]) if "formats" in r.keys() else {}
         return ClipContent(kind=r["kind"], text=self._d(r["text"]), html=self._d(r["html"]),
-                           image_path=r["image_path"], files=[str(f) for f in files])
+                           image_path=r["image_path"], files=[str(f) for f in files], formats=formats)
 
     def _row_clip(self, r: sqlite3.Row) -> ClipItem:
         item = ClipItem(id=r["id"], content=self._row_content(r), source_app=self._d(r["source_app"]),
@@ -300,17 +377,18 @@ class Storage:
         digest = digest or content_hash(c, vault=self.v)
         row = self.db.execute("SELECT id, image_path FROM clips WHERE hash=?", (digest,)).fetchone()
         if row:
-            self.db.execute("UPDATE clips SET last_used_at=?, source_app=? WHERE id=?",
-                            (now, self._e(source_app), row["id"]))
+            self.db.execute("UPDATE clips SET last_used_at=?, source_app=?, html=?, formats=? WHERE id=?",
+                            (now, self._e(source_app), self._e(c.html), self._pack_formats(c.formats), row["id"]))
             self.db.commit()
             if c.image_path and c.image_path != row["image_path"]:
                 self._delete_image_if_unused(c.image_path)
             return row["id"]
         cur = self.db.execute(
-            "INSERT INTO clips (kind, text, html, image_path, files_json, source_app, hash, created_at, last_used_at)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO clips (kind, text, html, image_path, files_json, source_app, hash, created_at, last_used_at,"
+            " formats) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (c.kind, self._e(c.text), self._e(c.html), c.image_path,
-             self._e(json.dumps(c.files, ensure_ascii=False)), self._e(source_app), digest, now, now),
+             self._e(json.dumps(c.files, ensure_ascii=False)), self._e(source_app), digest, now, now,
+             self._pack_formats(c.formats)),
         )
         self.db.commit()
         return cur.lastrowid
@@ -327,7 +405,9 @@ class Storage:
         where = []
         if kind:
             where.append(self.KIND_FILTERS[kind])   # sabit sözlükten; kullanıcı metni SQL'e girmez
-        sql = "SELECT * FROM clips" + (" WHERE " + " AND ".join(where) if where else "")
+        # Ham biçimler (büyük olabilir) listede çözülmez; yapıştırırken get_clip/clip_formats ile alınır.
+        sql = ("SELECT id, kind, text, html, image_path, files_json, source_app, hash, pinned, use_count, created_at,"
+               " last_used_at, ocr_text FROM clips") + (" WHERE " + " AND ".join(where) if where else "")
         sql += " ORDER BY pinned DESC, last_used_at DESC"
         if not query:
             return [self._row_clip(r) for r in self.db.execute(sql + " LIMIT ?", (limit,))]
@@ -341,6 +421,10 @@ class Storage:
                 if len(out) >= limit:
                     break
         return out
+
+    def clip_formats(self, clip_id: int) -> Dict[str, bytes]:
+        r = self.db.execute("SELECT formats FROM clips WHERE id=?", (clip_id,)).fetchone()
+        return self._unpack_formats(r["formats"]) if r else {}
 
     def get_clip(self, clip_id: int) -> Optional[ClipItem]:
         r = self.db.execute("SELECT * FROM clips WHERE id=?", (clip_id,)).fetchone()
@@ -394,37 +478,78 @@ class Storage:
     # ------------------------------------------------------------------ yuvalar
     def get_slot(self, number: int) -> Slot:
         r = self.db.execute("SELECT * FROM slots WHERE number=?", (number,)).fetchone()
+        can_undo = self.db.execute("SELECT 1 FROM slot_history WHERE number=? LIMIT 1", (number,)).fetchone() is not None
         if not r:
-            return Slot(number=number)
-        return Slot(number=number, content=self._row_content(r), label=self._d(r["label"]), updated_at=r["updated_at"])
+            return Slot(number=number, can_undo=can_undo)
+        return Slot(number=number, content=self._row_content(r), label=self._d(r["label"]), updated_at=r["updated_at"],
+                    pinned=bool(r["pinned"]) if "pinned" in r.keys() else False, can_undo=can_undo)
 
     def list_slots(self) -> List[Slot]:
         return [self.get_slot(i) for i in range(1, 10)]
 
-    def set_slot(self, number: int, c: ClipContent, label: Optional[str] = None) -> None:
+    def set_slot(self, number: int, c: ClipContent, label: Optional[str] = None, remember: bool = True,
+                 pinned: Optional[bool] = None) -> None:
+        """Yuvaya yazar. remember=True ise önceki içerik geri alınabilsin diye yuva geçmişine konur."""
         if not 1 <= number <= 9:
             raise ValueError("Yuva numarası 1-9 arasında olmalı")
         old = self.get_slot(number)
         if label is None:
             label = old.label
+        if pinned is None:
+            pinned = old.pinned
+        if remember and not old.content.is_empty() and (old.content.text, old.content.image_path, old.content.files,
+                                                        old.content.html) != (c.text, c.image_path, c.files, c.html):
+            self._push_slot_history(number, old.content)
         self.db.execute(
-            "INSERT INTO slots (number, kind, text, html, image_path, files_json, label, updated_at)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+            "INSERT INTO slots (number, kind, text, html, image_path, files_json, label, updated_at, formats, pinned)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
             " ON CONFLICT(number) DO UPDATE SET kind=excluded.kind, text=excluded.text, html=excluded.html,"
             " image_path=excluded.image_path, files_json=excluded.files_json, label=excluded.label,"
-            " updated_at=excluded.updated_at",
+            " updated_at=excluded.updated_at, formats=excluded.formats, pinned=excluded.pinned",
             (number, c.kind, self._e(c.text), self._e(c.html), c.image_path,
-             self._e(json.dumps(c.files, ensure_ascii=False)), self._e(label), time.time()),
+             self._e(json.dumps(c.files, ensure_ascii=False)), self._e(label), time.time(),
+             self._pack_formats(c.formats), int(bool(pinned))),
         )
         self.db.commit()
         if old.content.image_path and old.content.image_path != c.image_path:
             self._delete_image_if_unused(old.content.image_path)
 
+    def _push_slot_history(self, number: int, c: ClipContent) -> None:
+        self.db.execute("INSERT INTO slot_history (number, payload, image_path, created_at) VALUES (?, ?, ?, ?)",
+                        (number, self._pack_content(c), c.image_path, time.time()))
+        stale = self.db.execute("SELECT id, image_path FROM slot_history WHERE number=? ORDER BY id DESC LIMIT -1 OFFSET ?",
+                                (number, SLOT_UNDO_DEPTH)).fetchall()
+        for r in stale:
+            self.db.execute("DELETE FROM slot_history WHERE id=?", (r["id"],))
+        self.db.commit()
+        for r in stale:
+            self._delete_image_if_unused(r["image_path"])
+
+    def undo_slot(self, number: int) -> bool:
+        """Yuvanın bir önceki içeriğine döner (dönüştürme ya da üzerine yazma geri alınır)."""
+        r = self.db.execute("SELECT id, payload, image_path FROM slot_history WHERE number=? ORDER BY id DESC LIMIT 1",
+                            (number,)).fetchone()
+        if not r:
+            return False
+        content = self._unpack_content(r["payload"])
+        self.db.execute("DELETE FROM slot_history WHERE id=?", (r["id"],))
+        self.db.commit()
+        if content is None:
+            return False
+        self.set_slot(number, content, remember=False)
+        return True
+
+    def set_slot_pinned(self, number: int, pinned: bool) -> None:
+        self.db.execute("UPDATE slots SET pinned=? WHERE number=?", (int(pinned), number))
+        self.db.commit()
+
     def set_slot_label(self, number: int, label: str) -> None:
-        self.set_slot(number, self.get_slot(number).content, label=label[:60])
+        self.set_slot(number, self.get_slot(number).content, label=label[:60], remember=False)
 
     def clear_slot(self, number: int) -> None:
         old = self.get_slot(number)
+        if not old.content.is_empty():
+            self._push_slot_history(number, old.content)      # boşaltma da geri alınabilir
         self.db.execute("DELETE FROM slots WHERE number=?", (number,))
         self.db.commit()
         self._delete_image_if_unused(old.content.image_path)
@@ -434,8 +559,10 @@ class Storage:
         rows = self.db.execute("SELECT * FROM snippets").fetchall()
         out = [Snippet(id=r["id"], title=self._d(r["title"]), text=self._d(r["text"]),
                        abbreviation=self._d(r["abbreviation"]), folder=self._d(r["folder"]),
-                       sort_order=r["sort_order"], updated_at=r["updated_at"]) for r in rows]
-        out.sort(key=lambda s: (s.folder.casefold(), s.sort_order, s.title.casefold()))
+                       sort_order=r["sort_order"], updated_at=r["updated_at"],
+                       html=self._d(r["html"]) if "html" in r.keys() else "",
+                       formats=self._unpack_formats(r["formats"]) if "formats" in r.keys() else {}) for r in rows]
+        out.sort(key=lambda s: (s.sort_order, s.title.casefold()))
         if query:
             q = query.casefold()
             out = [s for s in out if q in s.title.casefold() or q in s.text.casefold() or q in s.abbreviation.casefold()]
@@ -443,18 +570,29 @@ class Storage:
 
     def save_snippet(self, s: Snippet) -> int:
         now = time.time()
-        vals = (self._e(s.title), self._e(s.text), self._e(s.abbreviation), self._e(s.folder), s.sort_order, now)
+        if not s.id and not s.sort_order:
+            s.sort_order = (self.db.execute("SELECT COALESCE(MAX(sort_order), 0) FROM snippets").fetchone()[0] or 0) + 1
+        vals = (self._e(s.title), self._e(s.text), self._e(s.abbreviation), self._e(s.folder), s.sort_order, now,
+                self._e(s.html), self._pack_formats(s.formats))
         if s.id:
             self.db.execute(
-                "UPDATE snippets SET title=?, text=?, abbreviation=?, folder=?, sort_order=?, updated_at=? WHERE id=?",
+                "UPDATE snippets SET title=?, text=?, abbreviation=?, folder=?, sort_order=?, updated_at=?, html=?,"
+                " formats=? WHERE id=?",
                 (*vals, s.id))
             self.db.commit()
             return s.id
         cur = self.db.execute(
-            "INSERT INTO snippets (title, text, abbreviation, folder, sort_order, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
+            "INSERT INTO snippets (title, text, abbreviation, folder, sort_order, updated_at, html, formats)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
             vals)
         self.db.commit()
         return cur.lastrowid
+
+    def reorder_snippets(self, ids: List[int]) -> None:
+        """Sürükle-bırak sonrası sırayı kaydeder (verilen sıra 1, 2, 3… olur)."""
+        for i, sid in enumerate(ids, start=1):
+            self.db.execute("UPDATE snippets SET sort_order=? WHERE id=?", (i, sid))
+        self.db.commit()
 
     def delete_snippet(self, snippet_id: int) -> None:
         self.db.execute("DELETE FROM snippets WHERE id=?", (snippet_id,))

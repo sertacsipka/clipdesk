@@ -86,6 +86,26 @@ class Platform:
     def restore_foreground(self) -> None:
         pass
 
+    def activate_window(self, widget) -> None:
+        """Pencereyi öne getirip klavye odağını verir (Windows'ta ön plan kilidine takılmadan)."""
+        widget.raise_()
+        widget.activateWindow()
+
+    def we_are_foreground(self) -> bool:
+        """Ön plandaki pencere bize mi ait? (Bilinmiyorsa True.)"""
+        return True
+
+    def set_no_activate(self, widget, enabled: bool) -> None:
+        """Pencereye tıklanınca odak almasın (yalnız Windows); metin kutuları yine odak alır."""
+
+    def set_topmost(self, widget, on: bool) -> None:
+        """'Her zaman üstte'yi pencereyi yeniden oluşturmadan aç/kapat."""
+        from PySide6.QtCore import Qt
+        visible = widget.isVisible()
+        widget.setWindowFlag(Qt.WindowStaysOnTopHint, on)
+        if visible:
+            widget.show()
+
     def activate_self(self) -> None:
         """Kendi penceremizi öne getirip klavye odağını almak için."""
         pass

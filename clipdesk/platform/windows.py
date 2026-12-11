@@ -173,10 +173,42 @@ user32.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
 user32.GetWindowLongW.restype = ctypes.c_long
 
 
+WM_MOUSEACTIVATE = 0x0021
+MA_NOACTIVATE = 3
+HWND_TOPMOST, HWND_NOTOPMOST = -1, -2
+SWP_NOSIZE, SWP_NOMOVE, SWP_NOACTIVATE = 0x0001, 0x0002, 0x0010
+SW_RESTORE = 9
+ASFW_ANY = 0xFFFFFFFF
+
+user32.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+                                ctypes.c_int, wintypes.UINT]
+user32.AttachThreadInput.argtypes = [wintypes.DWORD, wintypes.DWORD, wintypes.BOOL]
+user32.GetForegroundWindow.restype = wintypes.HWND
+user32.SetForegroundWindow.argtypes = [wintypes.HWND]
+user32.BringWindowToTop.argtypes = [wintypes.HWND]
+user32.IsIconic.argtypes = [wintypes.HWND]
+user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+
+
+def _is_text_input(widget) -> bool:
+    from PySide6.QtWidgets import QAbstractSpinBox, QComboBox, QLineEdit, QPlainTextEdit, QTextEdit
+    w = widget
+    while w is not None:
+        if isinstance(w, (QLineEdit, QPlainTextEdit, QAbstractSpinBox)):
+            return True
+        if isinstance(w, QTextEdit) and not w.isReadOnly():
+            return True
+        if isinstance(w, QComboBox) and w.isEditable():
+            return True
+        w = w.parentWidget()
+    return False
+
+
 class _HotkeyFilter(QAbstractNativeEventFilter):
     def __init__(self, callbacks):
         super().__init__()
         self.callbacks = callbacks
+        self.no_activate = set()            # tıklanınca odak almayacak pencerelerin HWND'leri
 
     def nativeEventFilter(self, event_type, message):
         if event_type == b"windows_generic_MSG" or event_type == "windows_generic_MSG":
@@ -186,6 +218,14 @@ class _HotkeyFilter(QAbstractNativeEventFilter):
                 if cb:
                     QTimer.singleShot(0, cb)
                     return True, 0
+            elif msg.message == WM_MOUSEACTIVATE and int(msg.hWnd or 0) in self.no_activate:
+                # Paneldeki bir öğeye tıklamak, yazı yazılan uygulamanın odağını çalmasın.
+                # Arama kutusu gibi metin alanlarına tıklanınca normal şekilde odak alınır.
+                from PySide6.QtGui import QCursor
+                from PySide6.QtWidgets import QApplication
+                target = QApplication.widgetAt(QCursor.pos())
+                if not _is_text_input(target):
+                    return True, MA_NOACTIVATE
         return False, 0
 
 
@@ -360,6 +400,67 @@ class WindowsPlatform(Platform):
         self._registered = []
         self._prev_hwnd = None
 
+    def _ensure_filter(self):
+        if self._filter is None:
+            self._filter = _HotkeyFilter(self._callbacks)
+            QCoreApplication.instance().installNativeEventFilter(self._filter)
+        return self._filter
+
+    @staticmethod
+    def _force_foreground(hwnd) -> bool:
+        """Windows'un ön plan kilidini aşarak pencereyi öne getirir (iş parçacığı girdisini geçici bağlar)."""
+        if not hwnd or not user32.IsWindow(hwnd):
+            return False
+        if user32.IsIconic(hwnd):
+            user32.ShowWindow(hwnd, SW_RESTORE)
+        fg = user32.GetForegroundWindow()
+        if fg == hwnd:
+            return True
+        cur_tid = kernel32.GetCurrentThreadId()
+        fg_tid = user32.GetWindowThreadProcessId(fg, None) if fg else 0
+        attached = False
+        if fg_tid and fg_tid != cur_tid:
+            attached = bool(user32.AttachThreadInput(cur_tid, fg_tid, True))
+        try:
+            user32.AllowSetForegroundWindow(ASFW_ANY)
+            user32.BringWindowToTop(hwnd)
+            ok = bool(user32.SetForegroundWindow(hwnd))
+        finally:
+            if attached:
+                user32.AttachThreadInput(cur_tid, fg_tid, False)
+        return ok or user32.GetForegroundWindow() == hwnd
+
+    def activate_window(self, widget) -> None:
+        widget.raise_()
+        widget.activateWindow()
+        try:
+            self._force_foreground(int(widget.winId()))
+        except Exception:
+            log.debug("Pencere öne getirilemedi", exc_info=True)
+
+    def we_are_foreground(self) -> bool:
+        hwnd = user32.GetForegroundWindow()
+        if not hwnd:
+            return False
+        pid = wintypes.DWORD()
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        return pid.value == os.getpid()
+
+    def set_no_activate(self, widget, enabled: bool) -> None:
+        f = self._ensure_filter()
+        hwnd = int(widget.winId())
+        if enabled:
+            f.no_activate.add(hwnd)
+        else:
+            f.no_activate.discard(hwnd)
+
+    def set_topmost(self, widget, on: bool) -> None:
+        # Pencereyi yeniden oluşturmadan (titremeden) değiştir; panel her gösterildiğinde yeniden uygulanır.
+        hwnd = int(widget.winId())
+        user32.SetWindowPos(hwnd, HWND_TOPMOST if on else HWND_NOTOPMOST, 0, 0, 0, 0,
+                            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE)
+        widget.setProperty("clipdesk_topmost", on)
+
     def prepare_app(self) -> None:
         try:
             ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("ClipDesk.App")
@@ -370,9 +471,7 @@ class WindowsPlatform(Platform):
         vk = _qt_key_to_vk(hk.key)
         if vk is None:
             return False
-        if self._filter is None:
-            self._filter = _HotkeyFilter(self._callbacks)
-            QCoreApplication.instance().installNativeEventFilter(self._filter)
+        self._ensure_filter()
         mods = MOD_NOREPEAT | (MOD_CONTROL if hk.ctrl else 0) | (MOD_ALT if hk.alt else 0) | \
                (MOD_SHIFT if hk.shift else 0) | (MOD_WIN if hk.meta else 0)
         if not user32.RegisterHotKey(None, hotkey_id, mods, vk):
@@ -398,7 +497,7 @@ class WindowsPlatform(Platform):
 
     def restore_foreground(self) -> None:
         if self._prev_hwnd and user32.IsWindow(self._prev_hwnd):
-            user32.SetForegroundWindow(self._prev_hwnd)
+            self._force_foreground(self._prev_hwnd)
 
     def frontmost_app_name(self) -> str:
         hwnd = user32.GetForegroundWindow()

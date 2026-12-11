@@ -164,8 +164,12 @@ MAX_SNIPPET_TEXT = 200_000
 
 def snippets_to_json(snippets) -> str:
     import json
-    items = [{"title": s.title, "text": s.text, "abbreviation": s.abbreviation, "folder": s.folder}
-             for s in snippets]
+    items = []
+    for s in snippets:
+        it = {"title": s.title, "text": s.text, "abbreviation": s.abbreviation, "folder": s.folder}
+        if getattr(s, "html", ""):
+            it["html"] = s.html          # biçim (ham Office biçimleri dışa aktarılmaz)
+        items.append(it)
     return json.dumps({"clipdesk_snippets": SNIPPET_EXPORT_VERSION, "items": items}, ensure_ascii=False, indent=2)
 
 
@@ -189,5 +193,9 @@ def snippets_from_json(raw: str):
         vals["text"] = vals["text"][:MAX_SNIPPET_TEXT]
         if vals["abbreviation"] and not re.match(r"^[^\s.,;:!?)\]}\"']{2,24}$", vals["abbreviation"]):
             vals["abbreviation"] = ""
+        html = it.get("html", "")
+        if isinstance(html, str) and html.strip() and len(html) <= 10 * 1024 * 1024:
+            from .security import sanitize_html
+            vals["html"] = sanitize_html(html)
         out.append(vals)
     return out

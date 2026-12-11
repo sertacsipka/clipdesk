@@ -75,6 +75,8 @@ class Settings:
     clear_history_on_exit: bool = False
     max_image_mb: int = 8
     restore_clipboard_after_paste: bool = True
+    keep_panel_open_after_paste: bool = sys.platform == "win32"   # tek tıkla yapıştırınca panel açık kalsın
+    snippet_single_click_paste: bool = True    # hazır metin başlığına tek tık = yapıştır (düzenleme ayrı düğmeyle)
     clean_tracking_urls: bool = True           # kopyalanan bağlantılardan utm_*, fbclid… çıkar
     clear_sensitive_seconds: int = 0           # hassas içerik panodan N sn sonra silinsin (0 = kapalı)
     ocr_index_images: bool = True              # görsellerdeki yazıyı (cihaz üzerinde) aramaya kat

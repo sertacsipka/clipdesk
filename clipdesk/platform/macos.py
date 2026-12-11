@@ -289,6 +289,12 @@ class MacPlatform(Platform):
         if self._prev_app is not None:
             self._prev_app.activateWithOptions_(AppKit.NSApplicationActivateIgnoringOtherApps)
 
+    def we_are_foreground(self) -> bool:
+        if not HAVE_PYOBJC:
+            return True
+        app = AppKit.NSWorkspace.sharedWorkspace().frontmostApplication()
+        return bool(app) and app.processIdentifier() == os.getpid()
+
     def activate_self(self) -> None:
         if HAVE_PYOBJC:
             AppKit.NSApplication.sharedApplication().activateIgnoringOtherApps_(True)

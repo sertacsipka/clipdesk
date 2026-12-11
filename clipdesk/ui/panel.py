@@ -206,8 +206,8 @@ class Panel(QWidget):
         self.move(geo.center() - QPoint(w // 2, h // 2))
         self.update_status()
         self.show()
-        self.raise_()
-        self.activateWindow()
+        self.ctl.platform.set_no_activate(self, True)
+        self.ctl.platform.activate_window(self)
         if self.search.isVisible():
             self.search.setFocus()
             self.search.selectAll()
