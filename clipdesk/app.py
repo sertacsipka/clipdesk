@@ -1,0 +1,1020 @@
+"""Uygulama denetleyicisi: pano, kısayollar, paneller, notlar ve tepsi simgesi."""
+from __future__ import annotations
+
+import getpass
+import hashlib
+import logging
+import sys
+import time
+import uuid
+from pathlib import Path
+from typing import Callable, Dict, List, Optional
+
+from PySide6.QtCore import QObject, QRunnable, Qt, QThreadPool, QTimer, QUrl, Signal
+from PySide6.QtGui import QCursor, QDesktopServices, QGuiApplication
+from PySide6.QtNetwork import QLocalServer, QLocalSocket
+from PySide6.QtWidgets import QApplication, QMenu, QMessageBox, QSystemTrayIcon
+
+from . import APP_NAME, __version__, actions, paths, translate
+from .security import app_matches, normalize_apps
+from .clipboard import ClipboardWatcher, clone_mime, read_mime, store_capture, to_mime
+from .live_engine import LiveEngine, build_snippet_index
+from .models import KIND_FILES, KIND_IMAGE, KIND_TEXT, ClipContent, Note
+from .platform import get_platform, hotkey_label, parse_hotkey
+from .settings import Settings
+from .storage import Storage
+from .ui import icons, theme
+from .ui.overlays import ResultDialog, SnipSession, WelcomeDialog
+from .ui.widgets import Toast
+
+log = logging.getLogger(__name__)
+
+
+class Signals(QObject):
+    history_changed = Signal()
+    slots_changed = Signal()
+    snippets_changed = Signal()
+    notes_changed = Signal()
+    settings_changed = Signal()
+
+
+class _TaskSignals(QObject):
+    done = Signal(object)
+    failed = Signal(str)
+
+
+class _Task(QRunnable):
+    def __init__(self, fn):
+        super().__init__()
+        self.fn = fn
+        self.signals = _TaskSignals()
+
+    def run(self):
+        try:
+            result = self.fn()
+        except Exception as exc:
+            log.info("Arka plan işi başarısız: %s", exc.__class__.__name__)
+            self.signals.failed.emit(str(exc) or "Beklenmeyen hata")
+        else:
+            self.signals.done.emit(result)
+
+
+def instance_key() -> str:
+    user = getpass.getuser() or "user"
+    return "ClipDesk-" + hashlib.sha256(user.encode()).hexdigest()[:16]
+
+
+class Controller(QObject):
+    def __init__(self, app: QApplication):
+        super().__init__()
+        self.app = app
+        self.quitting = False
+        self.signals = Signals()
+        self.settings = Settings.load()
+        self.settings.save()          # sürüm geçişi yapıldıysa dosyaya yaz
+        self.storage = Storage()
+        self.platform = get_platform()
+        self.platform.prepare_app()
+        self.palette = theme.apply(app, self.settings.theme)
+        self.toaster = Toast()
+        self.panel = None
+        self.note_windows: Dict[int, object] = {}
+        self._tasks = set()
+        self._dialogs = set()
+        self._snip = None
+        self._captures = 0
+        self._self_activating = False
+
+        # pano izleme
+        self.watcher = ClipboardWatcher(self.platform, lambda: self.settings, self)
+        self.watcher.captured.connect(self._on_capture)
+        self.watcher.skipped.connect(lambda msg: self.toast(msg, "warn"))
+
+        # canlı yazım
+        self.live_hook = None
+        self.live_active = False
+        self.engine = LiveEngine(snippet_lookup=self._snippet_lookup)
+        self._snippet_index = {}
+        self._live_app = None
+        self._live_excluded = False
+        self._last_key = 0.0
+        self.signals.snippets_changed.connect(self._rebuild_snippet_index)
+        self._rebuild_snippet_index()
+
+        self._build_tray()
+        failed = self.reload_hotkeys()
+        if failed:
+            QTimer.singleShot(1500, lambda: self.toast("Kullanılamayan kısayollar: " + ", ".join(failed), "warn", 5000))
+
+        # bakım ve hatırlatıcılar
+        self.storage.prune(self.settings.history_max_items, self.settings.history_retention_days)
+        self.storage.cleanup_orphan_images()
+        self._maint = QTimer(self, interval=3600_000, timeout=self._maintenance)
+        self._maint.start()
+        self._reminders = QTimer(self, interval=15_000, timeout=self._check_reminders)
+        self._reminders.start()
+        QTimer.singleShot(3000, self._check_reminders)
+
+        for n in self.storage.open_notes():
+            self.open_note(n.id)
+        if self.settings.start_at_login:
+            # Uygulama taşındıysa açılış kaydını yeni konuma göre yenile.
+            try:
+                self.platform.set_start_at_login(True)
+            except Exception:
+                log.exception("Açılış kaydı yenilenemedi")
+        self.paste_queue: List[ClipContent] = []
+        self.paste_queue_total = 0
+        if self.settings.live_typing_enabled:
+            QTimer.singleShot(500, self.refresh_live_typing)
+        try:
+            QGuiApplication.styleHints().colorSchemeChanged.connect(self._system_theme_changed)
+        except AttributeError:
+            pass
+        if self.platform.name == "macos":
+            app.applicationStateChanged.connect(self._app_state_changed)
+        if self.settings.show_welcome:
+            QTimer.singleShot(400, self._welcome)
+
+    # ================================================================ genel
+    def toast(self, msg: str, kind: str = "info", msec: int = 2600):
+        self.toaster.show_message(msg, kind, msec)
+
+    def save_settings(self):
+        self.settings.validate()
+        self.settings.save()
+        if self.panel:
+            self.panel.update_status()
+
+    def apply_theme(self):
+        self.palette = theme.apply(self.app, self.settings.theme)
+        was_visible = bool(self.panel and self.panel.isVisible())
+        page = self.panel.current_key() if self.panel else "settings"
+        if self.panel:
+            self.panel.hide()
+            self.panel.deleteLater()
+            self.panel = None
+        if was_visible:
+            self.show_panel(page)
+        for w in list(self.note_windows.values()):
+            w.apply_color()
+
+    def _system_theme_changed(self, *_):
+        if self.settings.theme == "system":
+            self.apply_theme()
+
+    def run_async(self, fn: Callable, on_done: Callable, on_fail: Callable):
+        task = _Task(fn)
+        sig = task.signals
+        self._tasks.add(sig)
+
+        def finish(handler, value):
+            self._tasks.discard(sig)
+            handler(value)
+
+        sig.done.connect(lambda v: finish(on_done, v))
+        sig.failed.connect(lambda m: finish(on_fail, m))
+        QThreadPool.globalInstance().start(task)
+
+    def _keep(self, dialog):
+        self._dialogs.add(dialog)
+        dialog.finished.connect(lambda *_: self._dialogs.discard(dialog))
+        dialog.show()
+        dialog.raise_()
+        dialog.activateWindow()
+
+    def _welcome(self):
+        self._activate_self()
+        dlg = WelcomeDialog(self)
+        dlg.exec()
+        self.settings.show_welcome = False
+        self.save_settings()
+        self.show_panel()   # ilk açılışta uygulamanın nerede olduğunu göster
+
+    def _activate_self(self):
+        """Kendi penceremizi öne getirirken, bunu kullanıcının simgeye tıklaması sanmamak için işaret koy."""
+        self._self_activating = True
+        QTimer.singleShot(800, lambda: setattr(self, "_self_activating", False))
+        self.platform.activate_self()
+
+    def _app_state_changed(self, state):
+        # macOS: uygulama zaten açıkken Finder/Launchpad'den yeniden açılınca hiçbir pencere görünmüyordu.
+        if state != Qt.ApplicationActive or self._self_activating or self.quitting:
+            return
+        visible = [w for w in QApplication.topLevelWidgets()
+                   if w.isVisible() and w.windowType() in (Qt.Window, Qt.Dialog, Qt.Tool)]
+        if not visible:
+            self.show_panel()
+
+    # ================================================================ pano
+    def _on_capture(self, content: ClipContent, png: bytes, source: str):
+        try:
+            store_capture(self.storage, content, png, source)
+        except Exception:
+            log.exception("Kayıt eklenemedi")
+            return
+        self._captures += 1
+        if self._captures % 25 == 0:
+            self.storage.prune(self.settings.history_max_items, self.settings.history_retention_days)
+        self.signals.history_changed.emit()
+
+    def clipboard_text(self) -> str:
+        t = QGuiApplication.clipboard().text()
+        return t[:200_000] if t else ""
+
+    def current_clipboard_content(self) -> Optional[ClipContent]:
+        content, png = read_mime(QGuiApplication.clipboard().mimeData(), self.settings.max_image_mb * 1024 * 1024)
+        if content is None:
+            return None
+        if png:
+            content.image_path = self.storage.save_image(png)
+        return content
+
+    def copy_content(self, content: ClipContent, plain: bool = False):
+        self.watcher.set_clipboard(to_mime(content, self.storage, plain))
+
+    def paste_content(self, content: ClipContent, plain: bool = False, refocus: bool = True,
+                      backup=None, restore: Optional[bool] = None):
+        """İçeriği panoya koyup etkin uygulamaya yapıştırır; isterse önceki panoyu geri yükler."""
+        restore = self.settings.restore_clipboard_after_paste if restore is None else restore
+        if backup is None and restore:
+            backup = clone_mime(QGuiApplication.clipboard().mimeData())
+        self.copy_content(content, plain)
+        if refocus:
+            if self.panel and self.panel.isVisible():
+                self.panel.hide()
+            self.platform.restore_foreground()
+        if not self.platform.supports_paste:
+            self.toast("Panoya kopyalandı")
+            return
+        delay = 140 if self.platform.name == "macos" and refocus else 60
+        self._when_modifiers_released(lambda: self._do_paste(backup if restore else None), delay)
+
+    def _when_modifiers_released(self, fn: Callable, delay: int = 60, tries: int = 60):
+        if tries > 0 and self.platform.modifiers_down():
+            QTimer.singleShot(25, lambda: self._when_modifiers_released(fn, delay, tries - 1))
+            return
+        QTimer.singleShot(delay, fn)
+
+    def _do_paste(self, backup):
+        if not self.platform.send_paste():
+            key = "⌘V" if self.platform.name == "macos" else "Ctrl+V"
+            self.toast(f"Panoya kopyalandı; {key} ile yapıştır. Otomatik yapıştırma için Ayarlar > macOS izinleri."
+                       if self.platform.name == "macos" else f"Panoya kopyalandı; {key} ile yapıştır.", "warn", 4200)
+            return
+        if backup is not None:
+            # Hedef uygulamanın panoyu okumasına zaman tanı; bu arada kullanıcı yeni bir şey
+            # kopyaladıysa onun üzerine yazma.
+            serial = self.watcher.serial()
+            delay = 900 if self.platform.name == "macos" else 750
+
+            def restore():
+                if self.watcher.serial() == serial:
+                    self.watcher.set_clipboard(backup)
+
+            QTimer.singleShot(delay, restore)
+
+    def copy_selection(self, callback: Callable):
+        """Etkin uygulamadaki seçimi kopyalar: callback(ClipContent|None, önceki_pano, neden).
+
+        neden: None (başarılı), "permission" (tuş gönderme izni yok), "empty" (seçim yok).
+        """
+        backup = clone_mime(QGuiApplication.clipboard().mimeData())
+        start = self.watcher.serial()
+        self.watcher.suppress(2.0)
+
+        def after_release():
+            if not self.platform.send_copy():
+                callback(None, backup, "permission")
+                return
+            self._wait_clipboard(start, 24, lambda changed: finish(changed))
+
+        def finish(changed: bool):
+            self.watcher.sync()
+            if not changed:
+                callback(None, backup, "empty")
+                return
+            content, png = read_mime(QGuiApplication.clipboard().mimeData(), self.settings.max_image_mb * 1024 * 1024)
+            if content is not None and png:
+                content.image_path = self.storage.save_image(png)
+            callback(content, backup, None if content is not None else "empty")
+
+        self._when_modifiers_released(after_release, 30)
+
+    def _permission_toast(self):
+        if self.platform.name == "macos":
+            self.toast("Seçili metni almak için Erişilebilirlik izni gerekiyor: Ayarlar > macOS izinleri.", "warn", 5000)
+        else:
+            self.toast("Seçili metin kopyalanamadı.", "warn")
+
+    def _wait_clipboard(self, start: int, tries: int, done: Callable[[bool], None]):
+        if self.watcher.serial() != start:
+            QTimer.singleShot(40, lambda: done(True))
+            return
+        if tries <= 0:
+            done(False)
+            return
+        QTimer.singleShot(40, lambda: self._wait_clipboard(start, tries - 1, done))
+
+    def _restore_clipboard(self, backup):
+        if backup is not None:
+            self.watcher.set_clipboard(backup)
+
+    def clear_history(self):
+        self.storage.clear_history(keep_pinned=True)
+        self.signals.history_changed.emit()
+        self.toast("Geçmiş temizlendi")
+
+    def toggle_history_pause(self, paused: bool):
+        self.watcher.paused = paused
+        self.act_pause.setChecked(paused)
+        self.toast("Geçmiş duraklatıldı: kopyaladıkların kaydedilmeyecek" if paused else "Geçmiş yeniden kaydediliyor")
+        if self.panel:
+            self.panel.update_status()
+
+    # ================================================================ düz metin / sıralı yapıştırma
+    def paste_plain_clipboard(self):
+        text = self.clipboard_text()
+        if not text.strip():
+            self.toast("Panoda düz metne çevrilecek bir şey yok", "warn")
+            return
+        self.paste_content(ClipContent(kind=KIND_TEXT, text=text), plain=True, refocus=False)
+
+    def start_paste_queue(self, contents: List[ClipContent]):
+        self.paste_queue = [c for c in contents if not c.is_empty()]
+        self.paste_queue_total = len(self.paste_queue)
+        if not self.paste_queue:
+            return
+        if self.panel and self.panel.isVisible():
+            self.panel.hide_panel()
+        key = hotkey_label(self.settings.hotkeys.get("paste_next", ""))
+        self.toast(f"Sıra hazır: {self.paste_queue_total} öğe. Her {key} bir sonrakini yapıştırır.", "spark", 5000)
+
+    def paste_next(self):
+        if not self.paste_queue:
+            self.toast("Yapıştırma sırası boş. Geçmişte birden çok öğe seçip “Sırayla yapıştır”ı kullan.", "warn", 4500)
+            return
+        content = self.paste_queue.pop(0)
+        done = self.paste_queue_total - len(self.paste_queue)
+        self.paste_content(content, refocus=False)
+        if self.paste_queue:
+            self.toast(f"{done}/{self.paste_queue_total} yapıştırıldı", "info", 1500)
+        else:
+            self.toast(f"Sıra bitti ({self.paste_queue_total} öğe)", "info", 2000)
+
+    # ================================================================ doldurmalı alanlar
+    def paste_with_fields(self, text: str, from_live: bool = False):
+        from .ui.overlays import FieldsDialog
+        fields = actions.find_fields(text)
+        if fields:
+            if from_live:
+                self.platform.remember_foreground()
+            self._activate_self()
+            dlg = FieldsDialog(fields)
+            if not dlg.exec():
+                self.platform.restore_foreground()
+                return
+            text = actions.fill_fields(text, dlg.values())
+        self.paste_content(ClipContent(kind=KIND_TEXT, text=text))
+
+    # ================================================================ yedekleme
+    def create_backup(self, parent=None):
+        from PySide6.QtWidgets import QFileDialog, QInputDialog, QLineEdit
+        from . import backup
+        pw, ok = QInputDialog.getText(parent, "Şifreli yedek", f"Yedek parolası (en az {backup.MIN_PASSWORD} karakter):",
+                                      QLineEdit.Password)
+        if not ok:
+            return
+        if len(pw) < backup.MIN_PASSWORD:
+            self.toast(f"Parola en az {backup.MIN_PASSWORD} karakter olmalı", "warn")
+            return
+        pw2, ok = QInputDialog.getText(parent, "Şifreli yedek", "Parolayı tekrar yaz:", QLineEdit.Password)
+        if not ok or pw2 != pw:
+            self.toast("Parolalar eşleşmedi", "warn")
+            return
+        name = time.strftime("ClipDesk-yedek-%Y%m%d-%H%M.clipdesk")
+        path, _ = QFileDialog.getSaveFileName(parent, "Yedeği kaydet", str(Path.home() / name),
+                                              "ClipDesk yedeği (*.clipdesk)")
+        if not path:
+            return
+        try:
+            size = backup.create_backup(self.storage, Path(path), pw)
+        except Exception as exc:
+            log.info("Yedek alınamadı: %s", exc.__class__.__name__)
+            self.toast(f"Yedek alınamadı: {exc}", "error", 5000)
+            return
+        self.toast(f"Şifreli yedek kaydedildi ({size // 1024} KB). Parolayı unutma: onsuz açılamaz.", "info", 6000)
+
+    def restore_backup(self, parent=None):
+        from PySide6.QtWidgets import QFileDialog, QInputDialog, QLineEdit
+        from . import backup
+        path, _ = QFileDialog.getOpenFileName(parent, "Yedeği aç", str(Path.home()), "ClipDesk yedeği (*.clipdesk)")
+        if not path:
+            return
+        pw, ok = QInputDialog.getText(parent, "Yedekten geri yükle", "Yedek parolası:", QLineEdit.Password)
+        if not ok:
+            return
+        try:
+            backup.read_backup(Path(path), pw)          # önce doğrula; mevcut veriye dokunmadan
+        except Exception as exc:
+            self.toast(str(exc), "error", 5000)
+            return
+        box = QMessageBox(QMessageBox.Warning, "Yedekten geri yükle",
+                          "Şu anki geçmiş, yuvalar, hazır metinler, notlar ve ayarlar yedektekilerle DEĞİŞTİRİLECEK. "
+                          "ClipDesk ardından yeniden başlayacak. Devam edilsin mi?",
+                          QMessageBox.Yes | QMessageBox.No, parent)
+        box.button(QMessageBox.Yes).setText("Geri yükle")
+        box.button(QMessageBox.No).setText("Vazgeç")
+        if box.exec() != QMessageBox.Yes:
+            return
+        self.shutdown()
+        try:
+            backup.restore_backup(Path(path), pw, paths.data_dir())
+        except Exception:
+            log.exception("Geri yükleme başarısız")
+        self.restart()
+
+    def restart(self):
+        from PySide6.QtCore import QProcess
+        if getattr(sys, "frozen", False):
+            program, args = sys.executable, []
+        else:
+            program, args = sys.executable, ["-m", "clipdesk"]
+        server = getattr(self, "server", None)
+        if server is not None:
+            server.close()     # yeni kopya, kapanmakta olan bu kopyaya "göster" iletip çıkmasın
+        QProcess.startDetached(program, args)
+        self.app.quit()
+
+    # ================================================================ yuvalar
+    def paste_slot(self, n: int):
+        slot = self.storage.get_slot(n)
+        if slot.content.is_empty():
+            self.toast(f"{n}. yuva boş", "warn")
+            return
+        self.paste_content(slot.content, refocus=False)
+
+    def save_slot(self, n: int):
+        def got(content, backup, reason=None):
+            if reason == "permission":
+                self._permission_toast()
+                return
+            if content is None or content.is_empty():
+                content = None
+                current = self.current_clipboard_content() if backup is not None else None
+                if current is not None:
+                    self.storage.set_slot(n, current)
+                    self.signals.slots_changed.emit()
+                    self.toast(f"Seçim bulunamadı; panodaki içerik {n}. yuvaya kaydedildi")
+                else:
+                    self.toast("Önce kaydetmek istediğin metni seç", "warn")
+                return
+            self.storage.set_slot(n, content)
+            self.signals.slots_changed.emit()
+            self._restore_clipboard(backup)
+            self.toast(f"{n}. yuvaya kaydedildi: {content.preview(40)}")
+
+        self.copy_selection(got)
+
+    # ================================================================ hazır metinler / canlı yazım
+    def _rebuild_snippet_index(self):
+        self._snippet_index = build_snippet_index(self.storage.list_snippets())
+
+    def _snippet_lookup(self, word: str) -> Optional[str]:
+        text = self._snippet_index.get(word)
+        if text is None:
+            return None
+        return actions.expand_placeholders(text, self.clipboard_text())
+
+    def set_live_typing(self, on: bool) -> bool:
+        if on and not self.live_active:
+            box = QMessageBox(QMessageBox.Question, "Canlı yazımı aç",
+                              "Canlı yazım açıkken ClipDesk klavyeden yazdığın son kelimeyi bellekte tutar ve "
+                              "boşluğa bastığında düzeltme ya da kısaltma açılımı yapar.\n\n"
+                              "• Tuşlar diske, günlüğe ya da internete yazılmaz.\n"
+                              "• Parola yöneticileri ve listedeki uygulamalar atlanır.\n"
+                              "• İstediğin an buradan ya da tepsi menüsünden kapatabilirsin.\n\nAçılsın mı?")
+            box.setStandardButtons(QMessageBox.Yes | QMessageBox.No)
+            box.button(QMessageBox.Yes).setText("Aç")
+            box.button(QMessageBox.No).setText("Vazgeç")
+            if box.exec() != QMessageBox.Yes:
+                return False
+        self.settings.live_typing_enabled = on
+        self.save_settings()
+        self.refresh_live_typing()
+        self.signals.settings_changed.emit()
+        return self.live_active == on
+
+    def refresh_live_typing(self):
+        s = self.settings
+        self.engine.autocorrect = s.autocorrect_enabled
+        self.engine.expand = s.snippet_expansion_enabled
+        self._excluded = normalize_apps(s.excluded_apps)
+        want = s.live_typing_enabled and (s.autocorrect_enabled or s.snippet_expansion_enabled)
+        if want and not self.live_active:
+            hook = self.platform.create_live_hook(self._live_char, self.engine.reset, self.engine.backspace)
+            if hook is None or not hook.start():
+                self.settings.live_typing_enabled = False
+                self.settings.save()
+                msg = ("Canlı yazım için Sistem Ayarları > Gizlilik ve Güvenlik > Girdi İzleme'de ClipDesk'e izin ver, "
+                       "sonra uygulamayı yeniden başlat." if self.platform.name == "macos"
+                       else "Klavye dinleyicisi başlatılamadı.")
+                self.toast(msg, "warn", 6000)
+                if self.platform.name == "macos":
+                    self.platform.open_privacy_settings("input")
+            else:
+                self.live_hook = hook
+                self.live_active = True
+        elif not want and self.live_active:
+            self.live_hook.stop()
+            self.live_hook = None
+            self.live_active = False
+            self.engine.reset()
+        self.act_live.blockSignals(True)
+        self.act_live.setChecked(self.live_active)
+        self.act_live.blockSignals(False)
+        if self.panel:
+            self.panel.update_status()
+
+    def _live_char(self, ch: str):
+        now = time.monotonic()
+        if now - self._last_key > 8:
+            self.engine.reset()
+        self._last_key = now
+        app_name = self.platform.frontmost_app_name()
+        if app_name != self._live_app:
+            self._live_app = app_name
+            self.engine.reset()
+            self._live_excluded = app_matches(app_name, self._excluded) or app_name == APP_NAME
+        if self._live_excluded or QApplication.activeWindow() is not None:
+            self.engine.reset()
+            return
+        rep = self.engine.feed(ch)
+        if rep and self.live_hook:
+            if actions.find_fields(rep.text):
+                # Doldurmalı alanı olan hazır metin: kısaltmayı sil, alanları sor, sonra yapıştır.
+                self.live_hook.type_replacement(rep.backspaces, "")
+                text = rep.text
+                QTimer.singleShot(80, lambda: self.paste_with_fields(text, from_live=True))
+            else:
+                self.live_hook.type_replacement(rep.backspaces, rep.text)
+
+    # ================================================================ seçili metin işlemleri
+    def selection_actions(self):
+        self.platform.remember_foreground()
+
+        def got(content, backup, reason=None):
+            if reason == "permission":
+                self._permission_toast()
+                return
+            if content is None or content.kind in (KIND_IMAGE, KIND_FILES) or not content.text.strip():
+                self._restore_clipboard(backup)
+                self.toast("Önce bir metin seç", "warn")
+                return
+            self._selection_menu(content.text, backup)
+
+        self.copy_selection(got)
+
+    def _selection_menu(self, text: str, backup):
+        p = theme.current()
+        menu = QMenu()
+        head = menu.addAction(icons.icon("text", p.faint), (text[:48] + "…") if len(text) > 48 else text)
+        head.setEnabled(False)
+        menu.addSeparator()
+        chosen = {"done": False}
+
+        def replace_with(func):
+            def run():
+                chosen["done"] = True
+                self.paste_content(ClipContent(kind=KIND_TEXT, text=func(text)), backup=backup)
+            return run
+
+        for aid, ic in (("fix", "check"), ("upper", None), ("lower", None), ("title", None), ("sentence", None),
+                        ("trim", None), ("ascii", None)):
+            a = actions.ACTIONS_BY_ID[aid]
+            act = menu.addAction(icons.icon(ic or "text", p.text), a.title)
+            act.triggered.connect(replace_with(a.func))
+
+        def do_translate():
+            chosen["done"] = True
+            self._restore_clipboard(backup)
+            if not self.can_translate() and not self.ask_translate_consent():
+                self.platform.restore_foreground()
+                return
+            sub = ("Bu Mac'te, internete gönderilmeden çevrildi" if self.translation_mode() == "local"
+                   else "Google Çeviri ile çevrildi")
+            self.translate_text(text, self.settings.translate_target,
+                                lambda r: self._keep(ResultDialog(self, "Çeviri", r, sub)),
+                                lambda m: self.toast(m, "error", 5000))
+
+        menu.addAction(icons.icon("translate", p.text), "Çevir…", do_translate)
+        menu.addSeparator()
+        slot_menu = menu.addMenu(icons.icon("slots", p.text), "Yuvaya kaydet")
+        for i in range(1, 10):
+            def save(_=False, n=i):
+                chosen["done"] = True
+                self.storage.set_slot(n, ClipContent(kind=KIND_TEXT, text=text))
+                self.signals.slots_changed.emit()
+                self._restore_clipboard(backup)
+                self.platform.restore_foreground()
+                self.toast(f"{n}. yuvaya kaydedildi")
+            slot_menu.addAction(f"{i}. yuva", save)
+
+        def other(fn):
+            def run():
+                chosen["done"] = True
+                self._restore_clipboard(backup)
+                fn()
+            return run
+
+        menu.addAction(icons.icon("snippets", p.text), "Hazır metin olarak kaydet", other(lambda: self.save_as_snippet(text)))
+        menu.addAction(icons.icon("notes", p.text), "Not olarak kaydet", other(lambda: self.new_note(body=text)))
+        menu.addAction(icons.icon("tools", p.text), "Araçlarda aç", other(lambda: self.open_in_tools(text)))
+        menu.addAction(icons.icon("search", p.text), "Web'de ara", other(
+            lambda: QDesktopServices.openUrl(QUrl("https://www.google.com/search?q=" +
+                                                  QUrl.toPercentEncoding(text[:300]).data().decode()))))
+        self._activate_self()
+        menu.exec(QCursor.pos())
+        if not chosen["done"]:
+            self._restore_clipboard(backup)
+            self.platform.restore_foreground()
+
+    # ================================================================ çeviri
+    def ask_translate_consent(self) -> bool:
+        box = QMessageBox(QMessageBox.Question, "Çeviriyi aç",
+                          "Çeviri için seçtiğin metin HTTPS ile Google Çeviri'ye gönderilir. ClipDesk metni saklamaz; "
+                          "ancak Google'ın kendi gizlilik koşulları geçerlidir.\n\n"
+                          "Kişisel veri, parola ya da gizli belge içeren metinleri çevirme.\n\nÇeviri açılsın mı?")
+        box.setStandardButtons(QMessageBox.Yes | QMessageBox.No)
+        box.button(QMessageBox.Yes).setText("Aç")
+        box.button(QMessageBox.No).setText("Vazgeç")
+        self._activate_self()
+        if box.exec() != QMessageBox.Yes:
+            return False
+        self.settings.translate_enabled = True
+        self.save_settings()
+        self.signals.settings_changed.emit()
+        return True
+
+    def translation_mode(self) -> str:
+        """local: macOS cihaz içi çeviri (ağ yok) · google: Google Çeviri (rıza gerekir)."""
+        if self.settings.translate_engine == "local" and translate.local_available():
+            return "local"
+        return "google"
+
+    def can_translate(self) -> bool:
+        return self.translation_mode() == "local" or self.settings.translate_enabled
+
+    def translate_text(self, text: str, target: str, on_done: Callable, on_fail: Callable):
+        if self.translation_mode() == "local":
+            self.run_async(lambda: translate.translate_local(text, target)[0], on_done, on_fail)
+            return
+        if not self.settings.translate_enabled:
+            on_fail("Çeviri kapalı")
+            return
+        self.run_async(lambda: translate.translate(text, target)[0], on_done, on_fail)
+
+    # ================================================================ OCR
+    def start_ocr(self):
+        if not self.platform.supports_ocr:
+            self.toast("Bu sistemde ekrandan metin okuma desteklenmiyor", "warn")
+            return
+        if not self.platform.screen_capture_granted(prompt=True):
+            self.toast("Ekrandan okumak için Sistem Ayarları > Gizlilik ve Güvenlik > Ekran Kaydı'nda ClipDesk'e izin ver.",
+                       "warn", 6000)
+            self.platform.open_privacy_settings("screen")
+            return
+        if self.panel and self.panel.isVisible():
+            self.panel.hide()
+            QTimer.singleShot(250, self._open_snip)
+        else:
+            self._open_snip()
+
+    def _open_snip(self):
+        self._activate_self()
+        self._snip = SnipSession(self._ocr_image)
+
+    def _ocr_image(self, img):
+        self._snip = None
+        path = paths.temp_dir() / f"{uuid.uuid4().hex}.png"
+        img.save(str(path), "PNG")
+        paths.restrict_file(path)
+        self._run_ocr(path, delete_after=True)
+
+    def ocr_stored_image(self, image_name: str):
+        """Geçmişteki ya da yuvadaki bir görselin içindeki metni okur."""
+        if not self.platform.supports_ocr:
+            self.toast("Bu sistemde metin okuma desteklenmiyor", "warn")
+            return
+        path = self.storage.image_file(image_name)
+        if path is None:
+            self.toast("Görsel bulunamadı", "error")
+            return
+        self._run_ocr(path, delete_after=False)
+
+    def _run_ocr(self, path, delete_after: bool):
+        self.toast("Metin okunuyor…", "spark", 1500)
+
+        def cleanup():
+            if not delete_after:
+                return
+            try:
+                path.unlink()
+            except OSError:
+                pass
+
+        def done(text):
+            cleanup()
+            text = (text or "").strip()
+            if not text:
+                self.toast("Seçilen alanda yazı bulunamadı", "warn")
+                return
+            content = ClipContent(kind=KIND_TEXT, text=text)
+            self.copy_content(content)
+            if self.settings.history_enabled and not self.watcher.paused:
+                store_capture(self.storage, content, b"", "Ekrandan okuma")
+                self.signals.history_changed.emit()
+            self.toast(f"Okunan metin panoya kopyalandı ({len(text)} karakter)")
+
+        def fail(msg):
+            cleanup()
+            self.toast(msg, "error", 4500)
+
+        self.run_async(lambda: self.platform.ocr_image(str(path)), done, fail)
+
+    # ================================================================ notlar
+    def open_note(self, note_id: int):
+        from .ui.note_window import NoteWindow
+        win = self.note_windows.get(note_id)
+        if win is not None:
+            win.show()
+            win.raise_()
+            win.activateWindow()
+            return
+        note = self.storage.get_note(note_id)
+        if note is None:
+            return
+        if note.archived:
+            note.archived = False
+        note.is_open = True
+        self.storage.save_note(note)
+        win = NoteWindow(self, note)
+        win.closed.connect(lambda nid: self.note_windows.pop(nid, None))
+        self.note_windows[note_id] = win
+        win.show()
+        win.raise_()
+        self.signals.notes_changed.emit()
+
+    def new_note(self, body: str = ""):
+        n = Note(id=None, body=body, title=body.strip().split("\n", 1)[0][:40] if body else "")
+        self.storage.save_note(n)
+        self._activate_self()
+        self.open_note(n.id)
+        win = self.note_windows.get(n.id)
+        if win:
+            (win.body if body else win.title).setFocus()
+
+    def _check_reminders(self):
+        for n in self.storage.due_reminders():
+            if n.repeat:
+                n.remind_at = actions.next_occurrence(n.remind_at, n.repeat, time.time())
+                n.reminded = False
+            else:
+                n.reminded = True
+            self.storage.save_note(n)
+            title = n.title or "Hatırlatma"
+            body = n.body.strip()[:140] or "Notun için hatırlatma zamanı geldi"
+            if QSystemTrayIcon.supportsMessages():
+                self.tray.showMessage(title, body, icons.app_icon(), 8000)
+            self.toast(f"⏰ {title}", "spark", 6000)
+            self.open_note(n.id)
+            if n.id in self.note_windows:
+                win = self.note_windows[n.id]
+                win.note.reminded, win.note.remind_at = n.reminded, n.remind_at
+                win.apply_color()
+
+    # ================================================================ panel
+    def show_panel(self, page: Optional[str] = None):
+        from .ui.panel import Panel
+        if self.panel is None:
+            self.panel = Panel(self)
+            self.panel.setWindowIcon(icons.app_icon())
+        if not self.panel.isVisible():
+            self.platform.remember_foreground()
+        self._activate_self()
+        self.panel.open_centered(page)
+
+    def toggle_panel(self):
+        if self.panel and self.panel.isVisible() and self.panel.isActiveWindow():
+            self.panel.hide_panel()
+        else:
+            self.show_panel()
+
+    def save_as_snippet(self, text: str):
+        self.show_panel("snippets")
+        self.panel.pages["snippets"].prefill(text)
+
+    def open_in_tools(self, text: str):
+        self.show_panel("tools")
+        self.panel.pages["tools"].set_text(text)
+
+    def open_data_folder(self):
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(paths.data_dir())))
+
+    def request_permission(self, kind: str):
+        pf = self.platform
+        if kind == "accessibility":
+            pf.accessibility_granted(prompt=True)
+        elif kind == "input":
+            pf.input_monitoring_granted(prompt=True)
+        elif kind == "screen":
+            pf.screen_capture_granted(prompt=True)
+        pf.open_privacy_settings(kind)
+
+    # ================================================================ kısayollar
+    def reload_hotkeys(self) -> List[str]:
+        self.platform.unregister_all()
+        if not self.platform.supports_hotkeys:
+            return []
+        handlers = {"panel": self.toggle_panel, "selection_actions": self.selection_actions,
+                    "ocr": self.start_ocr, "new_note": self.new_note,
+                    "paste_plain": self.paste_plain_clipboard, "paste_next": self.paste_next}
+        for i in range(1, 10):
+            handlers[f"slot_paste_{i}"] = (lambda n=i: self.paste_slot(n))
+            handlers[f"slot_save_{i}"] = (lambda n=i: self.save_slot(n))
+        failed = []
+        for hid, (name, cb) in enumerate(handlers.items(), start=1):
+            text = self.settings.hotkeys.get(name, "")
+            if not text:
+                continue
+            hk = parse_hotkey(text)
+            if hk is None or not self.platform.register_hotkey(hid, hk, cb):
+                failed.append(hotkey_label(text))
+        if hasattr(self, "tray"):
+            self._update_tray_labels()
+        return failed
+
+    # ================================================================ tepsi
+    def _build_tray(self):
+        p = theme.current()
+        is_mac = self.platform.name == "macos"
+        self.tray = QSystemTrayIcon(icons.tray_icon(mac_template=is_mac, dark_menu_bar=p.dark), self)
+        self.tray.setToolTip(f"{APP_NAME} {__version__}")
+        m = QMenu()
+        self.act_panel = m.addAction(icons.icon("history", p.text), "Paneli aç", self.show_panel)
+        self.act_note = m.addAction(icons.icon("notes", p.text), "Yeni not", lambda: self.new_note())
+        self.act_ocr = m.addAction(icons.icon("scan", p.text), "Ekrandan metin oku", self.start_ocr)
+        m.addSeparator()
+        self.act_pause = m.addAction(icons.icon("pause", p.text), "Geçmişi duraklat")
+        self.act_pause.setCheckable(True)
+        self.act_pause.toggled.connect(self.toggle_history_pause)
+        self.act_live = m.addAction(icons.icon("wand", p.text), "Canlı yazım")
+        self.act_live.setCheckable(True)
+        self.act_live.setEnabled(self.platform.supports_live_typing)
+        self.act_live.toggled.connect(self._tray_live_toggled)
+        m.addSeparator()
+        m.addAction(icons.icon("settings", p.text), "Ayarlar", lambda: self.show_panel("settings"))
+        m.addAction(icons.icon("power", p.text), f"{APP_NAME}'ten çık", self.quit)
+        self.tray_menu = m
+        self.tray.setContextMenu(m)
+        self.tray.activated.connect(self._tray_activated)
+        self.tray.show()
+
+    def _update_tray_labels(self):
+        hk = self.settings.hotkeys
+        self.act_panel.setText(f"Paneli aç\t{hotkey_label(hk.get('panel', ''))}")
+        self.act_note.setText(f"Yeni not\t{hotkey_label(hk.get('new_note', ''))}")
+        self.act_ocr.setText(f"Ekrandan metin oku\t{hotkey_label(hk.get('ocr', ''))}")
+
+    def _tray_live_toggled(self, on: bool):
+        if not self.set_live_typing(on):
+            self.act_live.blockSignals(True)
+            self.act_live.setChecked(self.live_active)
+            self.act_live.blockSignals(False)
+
+    def _tray_activated(self, reason):
+        if reason in (QSystemTrayIcon.Trigger, QSystemTrayIcon.DoubleClick) and self.platform.name != "macos":
+            self.toggle_panel()
+
+    # ================================================================ bakım ve çıkış
+    def _maintenance(self):
+        self.storage.prune(self.settings.history_max_items, self.settings.history_retention_days)
+        self.storage.cleanup_orphan_images()
+        for f in paths.temp_dir().glob("*.png"):
+            try:
+                if time.time() - f.stat().st_mtime > 600:
+                    f.unlink()
+            except OSError:
+                pass
+
+    def quit(self):
+        self.shutdown()
+        self.app.quit()
+
+    def shutdown(self):
+        """Çıkış temizliği. Menüden çıkışta, ⌘Q'da, oturum kapanırken ve bilgisayar kapanırken çalışır."""
+        if getattr(self, "_shut_down", False):
+            return
+        self._shut_down = True
+        self.quitting = True
+        try:
+            for w in list(self.note_windows.values()):
+                w.close()
+            if self.live_hook:
+                self.live_hook.stop()
+            self.platform.unregister_all()
+            if self.settings.clear_history_on_exit:
+                self.storage.clear_history(keep_pinned=True)
+        except Exception:
+            log.exception("Çıkış temizliği tamamlanamadı")
+        finally:
+            self.storage.close()
+            self.tray.hide()
+
+    def end_session_cleanup(self):
+        """Sistem kapanmadan önce çağrılır. Kapanış iptal edilebileceği için yalnızca geçmişi temizler,
+        veritabanını kapatmaz; asıl kapanışta shutdown() ayrıca çalışır."""
+        try:
+            if self.settings.clear_history_on_exit and not getattr(self, "_shut_down", False):
+                self.storage.clear_history(keep_pinned=True)
+        except Exception:
+            log.exception("Oturum kapanışı temizliği tamamlanamadı")
+
+    # ================================================================ not silme
+    def delete_note(self, note_id: int, parent=None) -> bool:
+        box = QMessageBox(QMessageBox.Warning, "Notu sil", "Bu not kalıcı olarak silinsin mi? Geri alınamaz.",
+                          QMessageBox.Yes | QMessageBox.No, parent)
+        box.button(QMessageBox.Yes).setText("Sil")
+        box.button(QMessageBox.No).setText("Vazgeç")
+        if box.exec() != QMessageBox.Yes:
+            return False
+        win = self.note_windows.pop(note_id, None)
+        if win is not None:
+            win.deleted = True
+            win.close()
+        self.storage.delete_note(note_id)
+        self.signals.notes_changed.emit()
+        self.toast("Not silindi")
+        return True
+
+    def set_note_archived(self, note_id: int, archived: bool):
+        note = self.storage.get_note(note_id)
+        if note is None:
+            return
+        win = self.note_windows.get(note_id)
+        if archived and win is not None:
+            win.archive()
+            return
+        note.archived = archived
+        if archived:
+            note.is_open = False
+        self.storage.save_note(note)
+        self.signals.notes_changed.emit()
+        self.toast("Not arşivlendi" if archived else "Not arşivden çıkarıldı")
+
+
+def run(argv) -> int:
+    app = QApplication(argv)
+    app.setApplicationName(APP_NAME)
+    app.setApplicationDisplayName(APP_NAME)
+    app.setOrganizationName(APP_NAME)
+    app.setApplicationVersion(__version__)
+    app.setQuitOnLastWindowClosed(False)
+    app.setWindowIcon(icons.app_icon())
+    app.setFont(theme.base_font())
+
+    # tek kopya: ikinci açılış ilk kopyanın panelini açar
+    key = instance_key()
+    sock = QLocalSocket()
+    sock.connectToServer(key)
+    if sock.waitForConnected(300):
+        sock.write(b"show")
+        sock.flush()
+        sock.waitForBytesWritten(300)
+        sock.disconnectFromServer()
+        return 0
+    QLocalServer.removeServer(key)
+    server = QLocalServer()
+    server.setSocketOptions(QLocalServer.UserAccessOption)
+    server.listen(key)
+
+    ctl = Controller(app)
+    ctl.server = server
+    if not ctl.settings.show_welcome and "--background" not in argv:
+        # Elle açıldıysa paneli göster; açılışta otomatik başlatmada (--background) sessiz kal.
+        QTimer.singleShot(300, ctl.show_panel)
+
+    def on_conn():
+        conn = server.nextPendingConnection()
+        if conn is None:
+            return
+        conn.waitForReadyRead(300)
+        if bytes(conn.read(16)) == b"show":
+            ctl.show_panel()
+        conn.disconnectFromServer()
+
+    server.newConnection.connect(on_conn)
+    app.aboutToQuit.connect(lambda: server.close())
+    app.aboutToQuit.connect(ctl.shutdown)                      # ⌘Q, oturum kapanışı
+    app.commitDataRequest.connect(lambda _manager: ctl.end_session_cleanup())  # sistem kapanışı / oturum kapanışı
+    return app.exec()

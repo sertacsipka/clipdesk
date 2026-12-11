@@ -1,0 +1,62 @@
+name: Derle ve sına
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+# Aynı daldaki eski derlemeleri iptal et
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  PYTHONUTF8: "1"            # Windows konsolunda Türkçe karakterler hata vermesin
+  PYTHONIOENCODING: "utf-8"
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1  # v6
+        with:
+          python-version: "3.12"
+      - name: Bağımlılıklar
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt pytest==8.4.2 pyinstaller==6.22.3
+      - name: Testler
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: python -m pytest -q
+      - name: macOS cihaz içi çeviri yardımcısı (macOS 26 SDK gerekir; yoksa atlanır)
+        if: runner.os == 'macOS'
+        continue-on-error: true
+        run: ./tools/build_mac_helper.sh
+      - name: Simgeler
+        run: python tools/make_icons.py
+      - name: Paketle
+        run: pyinstaller --noconfirm packaging/clipdesk.spec
+      - name: Windows zip
+        if: runner.os == 'Windows'
+        run: Compress-Archive -Path dist/ClipDesk -DestinationPath dist/ClipDesk-windows.zip
+      - name: macOS zip
+        if: runner.os == 'macOS'
+        run: ditto -c -k --keepParent dist/ClipDesk.app dist/ClipDesk-macos.zip
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+        with:
+          name: ClipDesk-${{ runner.os }}
+          path: dist/ClipDesk-*.zip
+          retention-days: 14

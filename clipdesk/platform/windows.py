@@ -1,0 +1,447 @@
+"""Windows katmanı.
+
+- Genel kısayollar: RegisterHotKey (klavye kancası GEREKTİRMEZ).
+- Yapıştırma/kopyalama: SendInput ile Ctrl+V / Ctrl+C.
+- Ekrandan metin okuma: Windows.Media.Ocr (cihaz üzerinde). PowerShell tam yolundan
+  çağrılır; görsel yolu komut metnine eklenmez, ortam değişkeniyle aktarılır
+  (komut enjeksiyonu yok).
+- Canlı yazım: WH_KEYBOARD_LL kancası ayrı bir iş parçacığında, yalnızca açık rızayla.
+  Başka programların gönderdiği (enjekte) tuşlar yok sayılır.
+"""
+from __future__ import annotations
+
+import base64
+import ctypes
+import logging
+import os
+import subprocess
+import sys
+import threading
+from ctypes import wintypes
+from pathlib import Path
+from typing import Callable, List, Optional
+
+from PySide6.QtCore import QAbstractNativeEventFilter, QCoreApplication, QObject, Qt, QTimer, Signal
+
+from .base import Hotkey, LiveTypingHook, Platform
+
+log = logging.getLogger(__name__)
+
+user32 = ctypes.WinDLL("user32", use_last_error=True)
+kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+
+WM_HOTKEY = 0x0312
+WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP = 0x0100, 0x0101, 0x0104, 0x0105
+WM_QUIT = 0x0012
+MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_WIN, MOD_NOREPEAT = 0x1, 0x2, 0x4, 0x8, 0x4000
+VK_BACK, VK_TAB, VK_RETURN, VK_SHIFT, VK_CONTROL, VK_MENU, VK_CAPITAL = 0x08, 0x09, 0x0D, 0x10, 0x11, 0x12, 0x14
+VK_ESCAPE, VK_SPACE, VK_LWIN, VK_RWIN = 0x1B, 0x20, 0x5B, 0x5C
+VK_LSHIFT, VK_RSHIFT, VK_LCONTROL, VK_RCONTROL, VK_LMENU, VK_RMENU = 0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5
+INPUT_KEYBOARD = 1
+KEYEVENTF_KEYUP, KEYEVENTF_UNICODE = 0x0002, 0x0004
+WH_KEYBOARD_LL = 13
+WH_MOUSE_LL = 14
+WM_LBUTTONDOWN, WM_RBUTTONDOWN, WM_MBUTTONDOWN = 0x0201, 0x0204, 0x0207
+LLKHF_INJECTED = 0x10
+PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+CREATE_NO_WINDOW = 0x08000000
+
+ULONG_PTR = ctypes.c_size_t
+LRESULT = ctypes.c_ssize_t
+
+
+class KEYBDINPUT(ctypes.Structure):
+    _fields_ = [("wVk", wintypes.WORD), ("wScan", wintypes.WORD), ("dwFlags", wintypes.DWORD),
+                ("time", wintypes.DWORD), ("dwExtraInfo", ULONG_PTR)]
+
+
+class MOUSEINPUT(ctypes.Structure):
+    _fields_ = [("dx", wintypes.LONG), ("dy", wintypes.LONG), ("mouseData", wintypes.DWORD),
+                ("dwFlags", wintypes.DWORD), ("time", wintypes.DWORD), ("dwExtraInfo", ULONG_PTR)]
+
+
+class HARDWAREINPUT(ctypes.Structure):
+    _fields_ = [("uMsg", wintypes.DWORD), ("wParamL", wintypes.WORD), ("wParamH", wintypes.WORD)]
+
+
+class _INPUTUNION(ctypes.Union):
+    _fields_ = [("ki", KEYBDINPUT), ("mi", MOUSEINPUT), ("hi", HARDWAREINPUT)]
+
+
+class INPUT(ctypes.Structure):
+    _fields_ = [("type", wintypes.DWORD), ("u", _INPUTUNION)]
+
+
+class KBDLLHOOKSTRUCT(ctypes.Structure):
+    _fields_ = [("vkCode", wintypes.DWORD), ("scanCode", wintypes.DWORD), ("flags", wintypes.DWORD),
+                ("time", wintypes.DWORD), ("dwExtraInfo", ULONG_PTR)]
+
+
+HOOKPROC = ctypes.WINFUNCTYPE(LRESULT, ctypes.c_int, wintypes.WPARAM, wintypes.LPARAM)
+
+user32.RegisterHotKey.argtypes = [wintypes.HWND, ctypes.c_int, wintypes.UINT, wintypes.UINT]
+user32.RegisterHotKey.restype = wintypes.BOOL
+user32.UnregisterHotKey.argtypes = [wintypes.HWND, ctypes.c_int]
+user32.SendInput.argtypes = [wintypes.UINT, ctypes.POINTER(INPUT), ctypes.c_int]
+user32.SendInput.restype = wintypes.UINT
+user32.GetAsyncKeyState.argtypes = [ctypes.c_int]
+user32.GetAsyncKeyState.restype = ctypes.c_short
+user32.GetKeyState.argtypes = [ctypes.c_int]
+user32.GetKeyState.restype = ctypes.c_short
+user32.GetForegroundWindow.restype = wintypes.HWND
+user32.SetForegroundWindow.argtypes = [wintypes.HWND]
+user32.IsWindow.argtypes = [wintypes.HWND]
+user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+user32.GetKeyboardLayout.argtypes = [wintypes.DWORD]
+user32.GetKeyboardLayout.restype = wintypes.HKL
+user32.ToUnicodeEx.argtypes = [wintypes.UINT, wintypes.UINT, ctypes.POINTER(ctypes.c_ubyte), wintypes.LPWSTR,
+                               ctypes.c_int, wintypes.UINT, wintypes.HKL]
+user32.SetWindowsHookExW.argtypes = [ctypes.c_int, HOOKPROC, wintypes.HINSTANCE, wintypes.DWORD]
+user32.SetWindowsHookExW.restype = wintypes.HHOOK
+user32.CallNextHookEx.argtypes = [wintypes.HHOOK, ctypes.c_int, wintypes.WPARAM, wintypes.LPARAM]
+user32.CallNextHookEx.restype = LRESULT
+user32.UnhookWindowsHookEx.argtypes = [wintypes.HHOOK]
+user32.GetMessageW.argtypes = [ctypes.POINTER(wintypes.MSG), wintypes.HWND, wintypes.UINT, wintypes.UINT]
+user32.PostThreadMessageW.argtypes = [wintypes.DWORD, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+kernel32.GetModuleHandleW.argtypes = [wintypes.LPCWSTR]
+kernel32.GetModuleHandleW.restype = wintypes.HMODULE
+kernel32.GetCurrentThreadId.restype = wintypes.DWORD
+kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+kernel32.OpenProcess.restype = wintypes.HANDLE
+kernel32.QueryFullProcessImageNameW.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR,
+                                                ctypes.POINTER(wintypes.DWORD)]
+kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+
+
+def _qt_key_to_vk(key: int) -> Optional[int]:
+    if ord("A") <= key <= ord("Z") or ord("0") <= key <= ord("9"):
+        return key
+    table = {
+        int(Qt.Key_Space): VK_SPACE, int(Qt.Key_Return): VK_RETURN, int(Qt.Key_Enter): VK_RETURN,
+        int(Qt.Key_Tab): VK_TAB, int(Qt.Key_Escape): VK_ESCAPE, int(Qt.Key_Backspace): VK_BACK,
+        int(Qt.Key_Insert): 0x2D, int(Qt.Key_Delete): 0x2E, int(Qt.Key_Home): 0x24, int(Qt.Key_End): 0x23,
+        int(Qt.Key_PageUp): 0x21, int(Qt.Key_PageDown): 0x22, int(Qt.Key_Left): 0x25, int(Qt.Key_Up): 0x26,
+        int(Qt.Key_Right): 0x27, int(Qt.Key_Down): 0x28, int(Qt.Key_Comma): 0xBC, int(Qt.Key_Period): 0xBE,
+        int(Qt.Key_Minus): 0xBD, int(Qt.Key_Plus): 0xBB, int(Qt.Key_Equal): 0xBB,
+    }
+    if int(Qt.Key_F1) <= key <= int(Qt.Key_F24):
+        return 0x70 + key - int(Qt.Key_F1)
+    for sym, digit in zip("!\"#$%&/()=", "1234567890"):
+        table.setdefault(ord(sym), ord(digit))
+    return table.get(key)
+
+
+def _key_input(vk: int = 0, scan: int = 0, flags: int = 0) -> INPUT:
+    inp = INPUT()
+    inp.type = INPUT_KEYBOARD
+    inp.u.ki = KEYBDINPUT(vk, scan, flags, 0, 0)
+    return inp
+
+
+def _send(inputs: List[INPUT]) -> bool:
+    if not inputs:
+        return True
+    arr = (INPUT * len(inputs))(*inputs)
+    return user32.SendInput(len(inputs), arr, ctypes.sizeof(INPUT)) == len(inputs)
+
+
+def _send_unicode(text: str) -> List[INPUT]:
+    out = []
+    for unit in _utf16_units(text):
+        out.append(_key_input(0, unit, KEYEVENTF_UNICODE))
+        out.append(_key_input(0, unit, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP))
+    return out
+
+
+def _utf16_units(text: str):
+    data = text.replace("\n", "\r").encode("utf-16-le")
+    for i in range(0, len(data), 2):
+        yield int.from_bytes(data[i:i + 2], "little")
+
+
+class _HotkeyFilter(QAbstractNativeEventFilter):
+    def __init__(self, callbacks):
+        super().__init__()
+        self.callbacks = callbacks
+
+    def nativeEventFilter(self, event_type, message):
+        if event_type == b"windows_generic_MSG" or event_type == "windows_generic_MSG":
+            msg = wintypes.MSG.from_address(int(message))
+            if msg.message == WM_HOTKEY:
+                cb = self.callbacks.get(int(msg.wParam))
+                if cb:
+                    QTimer.singleShot(0, cb)
+                    return True, 0
+        return False, 0
+
+
+def _process_name(hwnd) -> str:
+    pid = wintypes.DWORD()
+    user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+    if not pid.value:
+        return ""
+    h = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid.value)
+    if not h:
+        return ""
+    try:
+        buf = ctypes.create_unicode_buffer(1024)
+        size = wintypes.DWORD(len(buf))
+        if kernel32.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(size)):
+            return Path(buf.value).stem
+        return ""
+    finally:
+        kernel32.CloseHandle(h)
+
+
+class _Relay(QObject):
+    char = Signal(str)
+    reset = Signal()
+    backspace = Signal()
+
+
+class WinLiveHook(LiveTypingHook):
+    def __init__(self, on_char, on_reset, on_backspace):
+        super().__init__(on_char, on_reset, on_backspace)
+        self.relay = _Relay()
+        self.relay.char.connect(on_char, Qt.QueuedConnection)
+        self.relay.reset.connect(on_reset, Qt.QueuedConnection)
+        self.relay.backspace.connect(on_backspace, Qt.QueuedConnection)
+        self._thread = None
+        self._thread_id = 0
+        self._hook = None
+        self._mouse_hook = None
+        self._proc = HOOKPROC(self._hook_proc)
+        self._mouse_proc = HOOKPROC(self._mouse_hook_proc)
+        self._last_hwnd = None
+        self._ready = threading.Event()
+
+    def start(self) -> bool:
+        self._thread = threading.Thread(target=self._run, name="ClipDeskKeyHook", daemon=True)
+        self._thread.start()
+        self._ready.wait(2.0)
+        return bool(self._hook)
+
+    def _run(self):
+        self._thread_id = kernel32.GetCurrentThreadId()
+        self._hook = user32.SetWindowsHookExW(WH_KEYBOARD_LL, self._proc, kernel32.GetModuleHandleW(None), 0)
+        # Fare tıklaması imleci başka yere taşır; tamponu sıfırlamak için yalnızca tıklamaları dinler.
+        self._mouse_hook = user32.SetWindowsHookExW(WH_MOUSE_LL, self._mouse_proc, kernel32.GetModuleHandleW(None), 0)
+        self._ready.set()
+        if not self._hook:
+            log.error("Klavye kancası kurulamadı: %s", ctypes.get_last_error())
+            return
+        msg = wintypes.MSG()
+        while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+            pass
+        user32.UnhookWindowsHookEx(self._hook)
+        if self._mouse_hook:
+            user32.UnhookWindowsHookEx(self._mouse_hook)
+        self._hook = None
+        self._mouse_hook = None
+
+    def stop(self) -> None:
+        if self._thread_id:
+            user32.PostThreadMessageW(self._thread_id, WM_QUIT, 0, 0)
+        self._thread_id = 0
+
+    def _hook_proc(self, n_code, w_param, l_param):
+        try:
+            if n_code == 0 and w_param in (WM_KEYDOWN, WM_SYSKEYDOWN):
+                kb = KBDLLHOOKSTRUCT.from_address(l_param)
+                if not (kb.flags & LLKHF_INJECTED):
+                    self._handle_key(kb)
+        except Exception:
+            pass
+        return user32.CallNextHookEx(None, n_code, w_param, l_param)
+
+    def _mouse_hook_proc(self, n_code, w_param, l_param):
+        if n_code == 0 and w_param in (WM_LBUTTONDOWN, WM_RBUTTONDOWN, WM_MBUTTONDOWN):
+            self.relay.reset.emit()
+        return user32.CallNextHookEx(None, n_code, w_param, l_param)
+
+    def _handle_key(self, kb: KBDLLHOOKSTRUCT):
+        vk = kb.vkCode
+        hwnd = user32.GetForegroundWindow()
+        if hwnd != self._last_hwnd:
+            self._last_hwnd = hwnd
+            self.relay.reset.emit()
+        if vk in (VK_SHIFT, VK_LSHIFT, VK_RSHIFT, VK_CAPITAL):
+            return
+        if vk == VK_BACK:
+            self.relay.backspace.emit()
+            return
+        ctrl = user32.GetAsyncKeyState(VK_CONTROL) & 0x8000
+        alt = user32.GetAsyncKeyState(VK_MENU) & 0x8000
+        win = (user32.GetAsyncKeyState(VK_LWIN) | user32.GetAsyncKeyState(VK_RWIN)) & 0x8000
+        altgr = ctrl and (user32.GetAsyncKeyState(VK_RMENU) & 0x8000)
+        if win or ((ctrl or alt) and not altgr):
+            self.relay.reset.emit()
+            return
+        if vk == VK_RETURN:
+            self.relay.char.emit("\n")
+            return
+        state = (ctypes.c_ubyte * 256)()
+        for k in (VK_SHIFT, VK_LSHIFT, VK_RSHIFT, VK_CONTROL, VK_LCONTROL, VK_RCONTROL, VK_MENU, VK_LMENU, VK_RMENU):
+            if user32.GetAsyncKeyState(k) & 0x8000:
+                state[k] = 0x80
+        if user32.GetKeyState(VK_CAPITAL) & 1:
+            state[VK_CAPITAL] = 0x01
+        layout = user32.GetKeyboardLayout(user32.GetWindowThreadProcessId(hwnd, None))
+        buf = ctypes.create_unicode_buffer(8)
+        # wFlags=4: klavye durumunu değiştirme (ölü tuşları bozmaz, Windows 10 1607+)
+        n = user32.ToUnicodeEx(vk, kb.scanCode, state, buf, 8, 4, layout)
+        if n == 1 and buf.value and buf.value[0].isprintable():
+            self.relay.char.emit(buf.value[0])
+        else:
+            self.relay.reset.emit()
+
+    def type_replacement(self, backspaces: int, text: str) -> None:
+        inputs = []
+        for _ in range(backspaces):
+            inputs.append(_key_input(VK_BACK, 0, 0))
+            inputs.append(_key_input(VK_BACK, 0, KEYEVENTF_KEYUP))
+        inputs.extend(_send_unicode(text))
+        _send(inputs)
+
+
+OCR_SCRIPT = r"""
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+Add-Type -AssemblyName System.Runtime.WindowsRuntime
+$asTask = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
+  $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and
+  $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' })[0]
+function Await($op, [Type]$t) {
+  $task = $asTask.MakeGenericMethod($t).Invoke($null, @($op)); $task.Wait(-1) | Out-Null; $task.Result }
+[Windows.Storage.StorageFile, Windows.Storage, ContentType=WindowsRuntime] | Out-Null
+[Windows.Media.Ocr.OcrEngine, Windows.Foundation, ContentType=WindowsRuntime] | Out-Null
+[Windows.Graphics.Imaging.BitmapDecoder, Windows.Graphics.Imaging, ContentType=WindowsRuntime] | Out-Null
+[Windows.Globalization.Language, Windows.Globalization, ContentType=WindowsRuntime] | Out-Null
+$path = $env:CLIPDESK_OCR_IMAGE
+$file = Await ([Windows.Storage.StorageFile]::GetFileFromPathAsync($path)) ([Windows.Storage.StorageFile])
+$stream = Await ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream])
+$decoder = Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
+$bitmap = Await ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
+$engine = $null
+$tr = New-Object Windows.Globalization.Language 'tr'
+if ([Windows.Media.Ocr.OcrEngine]::IsLanguageSupported($tr)) { $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage($tr) }
+if (-not $engine) { $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages() }
+if (-not $engine) { [Console]::Error.WriteLine('NO_OCR_LANGUAGE'); exit 3 }
+$result = Await ($engine.RecognizeAsync($bitmap)) ([Windows.Media.Ocr.OcrResult])
+foreach ($line in $result.Lines) { [Console]::Out.WriteLine($line.Text) }
+"""
+
+
+class WindowsPlatform(Platform):
+    name = "windows"
+    supports_hotkeys = True
+    supports_paste = True
+    supports_ocr = True
+    supports_live_typing = True
+
+    def __init__(self):
+        super().__init__()
+        self._callbacks = {}
+        self._filter = None
+        self._registered = []
+        self._prev_hwnd = None
+
+    def prepare_app(self) -> None:
+        try:
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("ClipDesk.App")
+        except Exception:
+            pass
+
+    def register_hotkey(self, hotkey_id: int, hk: Hotkey, callback: Callable[[], None]) -> bool:
+        vk = _qt_key_to_vk(hk.key)
+        if vk is None:
+            return False
+        if self._filter is None:
+            self._filter = _HotkeyFilter(self._callbacks)
+            QCoreApplication.instance().installNativeEventFilter(self._filter)
+        mods = MOD_NOREPEAT | (MOD_CONTROL if hk.ctrl else 0) | (MOD_ALT if hk.alt else 0) | \
+               (MOD_SHIFT if hk.shift else 0) | (MOD_WIN if hk.meta else 0)
+        if not user32.RegisterHotKey(None, hotkey_id, mods, vk):
+            log.warning("Kısayol başka bir uygulamada kullanılıyor (id %s)", hotkey_id)
+            return False
+        self._callbacks[hotkey_id] = callback
+        self._registered.append(hotkey_id)
+        return True
+
+    def unregister_all(self) -> None:
+        for hid in self._registered:
+            user32.UnregisterHotKey(None, hid)
+        self._registered.clear()
+        self._callbacks.clear()
+
+    def remember_foreground(self) -> None:
+        hwnd = user32.GetForegroundWindow()
+        if hwnd:
+            pid = wintypes.DWORD()
+            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+            if pid.value != os.getpid():
+                self._prev_hwnd = hwnd
+
+    def restore_foreground(self) -> None:
+        if self._prev_hwnd and user32.IsWindow(self._prev_hwnd):
+            user32.SetForegroundWindow(self._prev_hwnd)
+
+    def frontmost_app_name(self) -> str:
+        hwnd = user32.GetForegroundWindow()
+        return _process_name(hwnd) if hwnd else ""
+
+    def modifiers_down(self) -> bool:
+        for vk in (VK_SHIFT, VK_CONTROL, VK_MENU, VK_LWIN, VK_RWIN):
+            if user32.GetAsyncKeyState(vk) & 0x8000:
+                return True
+        return False
+
+    def _send_ctrl(self, vk: int) -> bool:
+        return _send([_key_input(VK_CONTROL), _key_input(vk), _key_input(vk, 0, KEYEVENTF_KEYUP),
+                      _key_input(VK_CONTROL, 0, KEYEVENTF_KEYUP)])
+
+    def send_copy(self) -> bool:
+        return self._send_ctrl(ord("C"))
+
+    def send_paste(self) -> bool:
+        return self._send_ctrl(ord("V"))
+
+    def clipboard_extra_types(self) -> List[str]:
+        return []
+
+    def ocr_image(self, png_path: str) -> str:
+        system_root = os.environ.get("SystemRoot", r"C:\Windows")
+        ps = Path(system_root) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
+        if not ps.is_file():
+            raise RuntimeError("PowerShell bulunamadı")
+        encoded = base64.b64encode(OCR_SCRIPT.encode("utf-16-le")).decode("ascii")
+        env = dict(os.environ)
+        env["CLIPDESK_OCR_IMAGE"] = str(Path(png_path).resolve())
+        proc = subprocess.run(
+            [str(ps), "-NoProfile", "-NonInteractive", "-NoLogo", "-EncodedCommand", encoded],
+            capture_output=True, env=env, timeout=30, creationflags=CREATE_NO_WINDOW,
+        )
+        if proc.returncode == 3:
+            raise RuntimeError("Windows'ta OCR için yüklü dil paketi bulunamadı (Ayarlar > Saat ve dil)")
+        if proc.returncode != 0:
+            raise RuntimeError("Metin okunamadı")
+        return proc.stdout.decode("utf-8", "replace").strip()
+
+    def create_live_hook(self, on_char, on_reset, on_backspace) -> Optional[LiveTypingHook]:
+        return WinLiveHook(on_char, on_reset, on_backspace)
+
+    def set_start_at_login(self, enabled: bool) -> bool:
+        import winreg
+        key_path = r"Software\Microsoft\Windows\CurrentVersion\Run"
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key_path, 0, winreg.KEY_SET_VALUE) as key:
+            if enabled:
+                if not getattr(sys, "frozen", False):
+                    return False
+                winreg.SetValueEx(key, "ClipDesk", 0, winreg.REG_SZ, f'"{Path(sys.executable).resolve()}" --background')
+            else:
+                try:
+                    winreg.DeleteValue(key, "ClipDesk")
+                except FileNotFoundError:
+                    pass
+        return True

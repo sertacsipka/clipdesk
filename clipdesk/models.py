@@ -1,0 +1,93 @@
+from __future__ import annotations
+
+import time
+from dataclasses import dataclass, field
+from typing import List, Optional
+
+KIND_TEXT = "text"
+KIND_HTML = "html"
+KIND_IMAGE = "image"
+KIND_FILES = "files"
+
+
+@dataclass
+class ClipContent:
+    """Panodan bağımsız içerik: metin, zengin metin, görsel ya da dosya listesi."""
+    kind: str = KIND_TEXT
+    text: str = ""
+    html: str = ""
+    image_path: str = ""          # images/ klasöründeki PNG dosyasının adı
+    files: List[str] = field(default_factory=list)
+
+    def is_empty(self) -> bool:
+        return not (self.text or self.html or self.image_path or self.files)
+
+    def preview(self, limit: int = 160) -> str:
+        if self.kind == KIND_IMAGE:
+            return "Görsel"
+        if self.kind == KIND_FILES:
+            names = [f.replace("\\", "/").rsplit("/", 1)[-1] for f in self.files]
+            return ", ".join(names)[:limit]
+        t = " ".join(self.text.split())
+        return t[:limit] + ("…" if len(t) > limit else "")
+
+
+@dataclass
+class ClipItem:
+    id: int
+    content: ClipContent
+    source_app: str = ""
+    created_at: float = field(default_factory=time.time)
+    last_used_at: float = field(default_factory=time.time)
+    pinned: bool = False
+    use_count: int = 0
+
+
+@dataclass
+class Slot:
+    number: int
+    content: ClipContent = field(default_factory=ClipContent)
+    label: str = ""
+    updated_at: float = 0.0
+
+
+@dataclass
+class Snippet:
+    id: Optional[int]
+    title: str = ""
+    text: str = ""
+    abbreviation: str = ""        # örn. ";imza" — canlı yazımda boşluk ile açılır
+    folder: str = ""
+    sort_order: int = 0
+    updated_at: float = field(default_factory=time.time)
+
+
+NOTE_COLORS = {
+    "sun": ("#FFF4C2", "#5C4A00"),
+    "peach": ("#FFE0CC", "#6B2E00"),
+    "rose": ("#FFD9E3", "#6B0F2E"),
+    "lilac": ("#E6DEFF", "#2E1F6B"),
+    "sky": ("#D6ECFF", "#0B3A66"),
+    "mint": ("#D4F5E4", "#0B5130"),
+    "slate": ("#E4E7EC", "#252B36"),
+}
+
+
+@dataclass
+class Note:
+    id: Optional[int]
+    title: str = ""
+    body: str = ""                # düz metin
+    color: str = "sun"
+    x: int = -1
+    y: int = -1
+    w: int = 300
+    h: int = 300
+    on_top: bool = False
+    is_open: bool = False
+    remind_at: float = 0.0        # 0 = hatırlatma yok
+    reminded: bool = False
+    repeat: str = ""              # "" | daily | weekly | monthly
+    archived: bool = False
+    created_at: float = field(default_factory=time.time)
+    updated_at: float = field(default_factory=time.time)
