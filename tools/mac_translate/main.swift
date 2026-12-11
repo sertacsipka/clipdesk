@@ -33,6 +33,7 @@ struct Main {
         }
         // macOS 26.4+ iki model türü sunar: yüksek doğruluk ve düşük gecikme. Kullanıcının cihazında hangisi
         // kuruluysa onu kullan (SDK'ya göre varsayılan değişebildiği için açıkça denenir).
+        #if compiler(>=6.3)
         if #available(macOS 26.4, *) {
             var anySupported = false
             for strategy in [TranslationSession.Strategy.highFidelity, .lowLatency] {
@@ -45,6 +46,7 @@ struct Main {
             }
             fail(2, anySupported ? "NOT_INSTALLED \(sourceId)" : "UNSUPPORTED \(sourceId)")
         }
+        #endif
         let status = await LanguageAvailability().status(from: source, to: target)
         switch status {
         case .installed: break

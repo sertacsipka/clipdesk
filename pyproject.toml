@@ -1,6 +1,6 @@
 [project]
 name = "clipdesk"
-version = "2.1.2"
+version = "2.1.3"
 description = "Pano geçmişi, yuvalar, hazır metinler, yapışkan notlar ve Türkçe yazım yardımcısı (macOS + Windows)"
 requires-python = ">=3.9"
 dependencies = [
