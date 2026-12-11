@@ -31,17 +31,35 @@ struct Main {
             print(text)
             exit(0)
         }
+        // macOS 26.4+ iki model türü sunar: yüksek doğruluk ve düşük gecikme. Kullanıcının cihazında hangisi
+        // kuruluysa onu kullan (SDK'ya göre varsayılan değişebildiği için açıkça denenir).
+        if #available(macOS 26.4, *) {
+            var anySupported = false
+            for strategy in [TranslationSession.Strategy.highFidelity, .lowLatency] {
+                let status = await LanguageAvailability(preferredStrategy: strategy).status(from: source, to: target)
+                if status == .installed {
+                    await run(TranslationSession(installedSource: source, target: target, preferredStrategy: strategy),
+                              text, sourceId)
+                }
+                if status == .supported { anySupported = true }
+            }
+            fail(2, anySupported ? "NOT_INSTALLED \(sourceId)" : "UNSUPPORTED \(sourceId)")
+        }
         let status = await LanguageAvailability().status(from: source, to: target)
         switch status {
         case .installed: break
         case .supported: fail(2, "NOT_INSTALLED \(sourceId)")
         default: fail(2, "UNSUPPORTED \(sourceId)")
         }
+        await run(TranslationSession(installedSource: source, target: target), text, sourceId)
+    }
+
+    static func run(_ session: TranslationSession, _ text: String, _ sourceId: String) async -> Never {
         do {
-            let session = TranslationSession(installedSource: source, target: target)
             let response = try await session.translate(text)
             FileHandle.standardError.write("SOURCE \(sourceId)\n".data(using: .utf8)!)
             print(response.targetText)
+            exit(0)
         } catch {
             fail(3, "ERROR \(error)")
         }
