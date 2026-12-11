@@ -43,14 +43,25 @@ jobs:
         env:
           QT_QPA_PLATFORM: offscreen
         run: python -m pytest -q
-      - name: macOS cihaz içi çeviri yardımcısı (macOS 26 SDK gerekir; yoksa atlanır)
+      - name: macOS cihaz içi çeviri yardımcısı (Xcode 26 / macOS 26 SDK)
         if: runner.os == 'macOS'
-        continue-on-error: true
-        run: ./tools/build_mac_helper.sh
+        run: |
+          # Makinedeki en yeni Xcode 26'yı seç (varsayılan Xcode, Translation çerçevesini içermeyebilir)
+          XC=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1 || true)
+          echo "Kullanılabilir Xcode'lar:"; ls -d /Applications/Xcode*.app || true
+          if [ -n "$XC" ]; then echo "DEVELOPER_DIR=$XC/Contents/Developer" >> "$GITHUB_ENV"; export DEVELOPER_DIR="$XC/Contents/Developer"; fi
+          xcrun swiftc --version
+          ./tools/build_mac_helper.sh
       - name: Simgeler
         run: python tools/make_icons.py
       - name: Paketle
         run: pyinstaller --noconfirm packaging/clipdesk.spec
+      - name: Pakette çeviri yardımcısı var mı (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          H=dist/ClipDesk.app/Contents/Frameworks/clipdesk/bin/clipdesk-translate
+          test -x "$H" || { echo "::error::Çeviri yardımcısı pakette yok"; exit 1; }
+          file "$H"
       - name: Sürüm numarası
         shell: bash
         run: echo "CLIPDESK_VERSION=$(python -c 'import clipdesk; print(clipdesk.__version__)')" >> "$GITHUB_ENV"
