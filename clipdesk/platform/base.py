@@ -86,6 +86,19 @@ class Platform:
     def restore_foreground(self) -> None:
         pass
 
+    def unregister_hotkey(self, hotkey_id: int) -> None:
+        """Tek bir kısayolu bırakır (geçici kısayollar için: örn. öneri kartı açıkken Ctrl+Space)."""
+
+    def caret_rect(self):
+        """Odaktaki uygulamada yazı imlecinin ekran konumu (QRect, mantıksal piksel) ya da None."""
+        return None
+
+    def create_mouse_watcher(self, on_selection, on_middle_double):
+        """Genel fare hareketlerini izler (tuş/metin okumaz):
+        on_selection(x, y): sürükleyerek ya da çift tıklayarak metin seçildi;
+        on_middle_double(x, y): fare tekerine çift tıklandı. Desteklenmiyorsa None."""
+        return None
+
     def play_alert(self) -> None:
         """Alarm sesi (sistemin bildirim sesi)."""
         from PySide6.QtWidgets import QApplication

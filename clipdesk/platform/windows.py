@@ -77,7 +77,26 @@ class KBDLLHOOKSTRUCT(ctypes.Structure):
                 ("time", wintypes.DWORD), ("dwExtraInfo", ULONG_PTR)]
 
 
+class MSLLHOOKSTRUCT(ctypes.Structure):
+    _fields_ = [("pt", wintypes.POINT), ("mouseData", wintypes.DWORD), ("flags", wintypes.DWORD),
+                ("time", wintypes.DWORD), ("dwExtraInfo", ULONG_PTR)]
+
+
 HOOKPROC = ctypes.WINFUNCTYPE(LRESULT, ctypes.c_int, wintypes.WPARAM, wintypes.LPARAM)
+WM_LBUTTONUP, WM_MBUTTONUP = 0x0202, 0x0208
+LLMHF_INJECTED = 0x01
+
+
+def _to_logical(x: int, y: int):
+    """Windows'un fiziksel piksel koordinatını Qt'nin mantıksal koordinatına çevirir (yüksek DPI)."""
+    from PySide6.QtCore import QPoint
+    from PySide6.QtGui import QGuiApplication
+    for scr in QGuiApplication.screens():
+        g = scr.geometry()
+        r = scr.devicePixelRatio() or 1.0
+        if g.x() <= x < g.x() + g.width() * r and g.y() <= y < g.y() + g.height() * r:
+            return QPoint(int(g.x() + (x - g.x()) / r), int(g.y() + (y - g.y()) / r))
+    return QPoint(x, y)
 
 user32.RegisterHotKey.argtypes = [wintypes.HWND, ctypes.c_int, wintypes.UINT, wintypes.UINT]
 user32.RegisterHotKey.restype = wintypes.BOOL
@@ -328,6 +347,8 @@ class WinLiveHook(LiveTypingHook):
         alt = user32.GetAsyncKeyState(VK_MENU) & 0x8000
         win = (user32.GetAsyncKeyState(VK_LWIN) | user32.GetAsyncKeyState(VK_RWIN)) & 0x8000
         altgr = ctrl and (user32.GetAsyncKeyState(VK_RMENU) & 0x8000)
+        if ctrl and not alt and not win and vk == VK_SPACE:
+            return              # öneri kartı kısayolu (Ctrl+Space): satır belleği korunur
         if win or ((ctrl or alt) and not altgr):
             self.relay.reset.emit()
             return
@@ -384,6 +405,88 @@ if (-not $engine) { [Console]::Error.WriteLine('NO_OCR_LANGUAGE'); exit 3 }
 $result = Await ($engine.RecognizeAsync($bitmap)) ([Windows.Media.Ocr.OcrResult])
 foreach ($line in $result.Lines) { [Console]::Out.WriteLine($line.Text) }
 """
+
+
+class _MouseRelay(QObject):
+    selection = Signal(int, int)
+    middle_double = Signal(int, int)
+
+
+class WinMouseWatcher:
+    """WH_MOUSE_LL ile yalnız fare tıklamalarını izler: sürükleyerek/çift tıklayarak seçim ve tekere çift tık.
+    Klavye ve ekran içeriği okunmaz."""
+
+    def __init__(self, on_selection, on_middle_double):
+        self.relay = _MouseRelay()
+        self.relay.selection.connect(lambda x, y: on_selection(_to_logical(x, y)), Qt.QueuedConnection)
+        self.relay.middle_double.connect(lambda x, y: on_middle_double(_to_logical(x, y)), Qt.QueuedConnection)
+        self._proc = HOOKPROC(self._hook_proc)
+        self._hook = None
+        self._thread_id = 0
+        self._ready = threading.Event()
+        self._down = None            # (x, y, time)
+        self._last_up = (0, 0, 0)
+        self._last_mid = (0, 0, 0)
+        self._dbl = user32.GetDoubleClickTime() or 500
+
+    def start(self) -> bool:
+        threading.Thread(target=self._run, name="ClipDeskMouse", daemon=True).start()
+        self._ready.wait(2.0)
+        return bool(self._hook)
+
+    def _run(self):
+        self._thread_id = kernel32.GetCurrentThreadId()
+        self._hook = user32.SetWindowsHookExW(WH_MOUSE_LL, self._proc, kernel32.GetModuleHandleW(None), 0)
+        self._ready.set()
+        if not self._hook:
+            return
+        msg = wintypes.MSG()
+        while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+            pass
+        user32.UnhookWindowsHookEx(self._hook)
+        self._hook = None
+
+    def stop(self) -> None:
+        if self._thread_id:
+            user32.PostThreadMessageW(self._thread_id, WM_QUIT, 0, 0)
+        self._thread_id = 0
+
+    @staticmethod
+    def _ours() -> bool:
+        hwnd = user32.GetForegroundWindow()
+        pid = wintypes.DWORD()
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        return pid.value == os.getpid()
+
+    def _hook_proc(self, n_code, w_param, l_param):
+        try:
+            if n_code == 0:
+                ms = MSLLHOOKSTRUCT.from_address(l_param)
+                if not (ms.flags & LLMHF_INJECTED):
+                    self._handle(w_param, ms.pt.x, ms.pt.y, ms.time)
+        except Exception:
+            pass
+        return user32.CallNextHookEx(None, n_code, w_param, l_param)
+
+    def _handle(self, msg, x, y, t):
+        if msg == WM_LBUTTONDOWN:
+            self._down = (x, y, t)
+        elif msg == WM_LBUTTONUP and self._down is not None:
+            dx, dy, dt = x - self._down[0], y - self._down[1], t - self._down[2]
+            lx, ly, lt = self._last_up
+            dbl = t - lt <= self._dbl and abs(x - lx) < 6 and abs(y - ly) < 6
+            self._last_up = (x, y, t)
+            self._down = None
+            if (abs(dx) + abs(dy) >= 12 and dt >= 120) or dbl:
+                if not self._ours():
+                    self.relay.selection.emit(x, y)
+        elif msg == WM_MBUTTONDOWN:
+            lx, ly, lt = self._last_mid
+            if t - lt <= self._dbl and abs(x - lx) < 8 and abs(y - ly) < 8:
+                self._last_mid = (0, 0, 0)
+                self.relay.middle_double.emit(x, y)
+            else:
+                self._last_mid = (x, y, t)
 
 
 class WindowsPlatform(Platform):
@@ -507,6 +610,32 @@ class WindowsPlatform(Platform):
         self._callbacks[hotkey_id] = callback
         self._registered.append(hotkey_id)
         return True
+
+    def unregister_hotkey(self, hotkey_id: int) -> None:
+        if hotkey_id in self._registered:
+            user32.UnregisterHotKey(None, hotkey_id)
+            self._registered.remove(hotkey_id)
+        self._callbacks.pop(hotkey_id, None)
+
+    def caret_rect(self):
+        from PySide6.QtCore import QRect
+        hwnd = user32.GetForegroundWindow()
+        if not hwnd:
+            return None
+        info = GUITHREADINFO()
+        info.cbSize = ctypes.sizeof(GUITHREADINFO)
+        tid = user32.GetWindowThreadProcessId(hwnd, None)
+        if not user32.GetGUIThreadInfo(tid, ctypes.byref(info)) or not info.hwndCaret:
+            return None
+        rc = info.rcCaret
+        pt = wintypes.POINT(rc.left, rc.top)
+        user32.ClientToScreen(info.hwndCaret, ctypes.byref(pt))
+        top = _to_logical(pt.x, pt.y)
+        bottom = _to_logical(pt.x, pt.y + max(1, rc.bottom - rc.top))
+        return QRect(top.x(), top.y(), 2, max(1, bottom.y() - top.y()))
+
+    def create_mouse_watcher(self, on_selection, on_middle_double):
+        return WinMouseWatcher(on_selection, on_middle_double)
 
     def unregister_all(self) -> None:
         for hid in self._registered:

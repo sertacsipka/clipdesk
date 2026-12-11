@@ -89,6 +89,9 @@ class Settings:
     live_typing_enabled: bool = False          # klavye izleme yalnızca açık rıza ile
     autocorrect_enabled: bool = True
     snippet_expansion_enabled: bool = True
+    live_suggestions_enabled: bool = True     # canlı yazımda hata olunca imlecin yanında öneri kartı
+    selection_bubble_enabled: bool = sys.platform == "win32"   # metin seçince imleç altında küçük denetim balonu
+    middle_click_menu_enabled: bool = sys.platform == "win32"  # fare tekerine çift tık: ekran görüntüsü/OCR menüsü
     live_skip_browsers: bool = sys.platform == "win32"   # Windows tarayıcı parola alanlarını işletim sistemi bildirmiyor
     excluded_apps: List[str] = field(default_factory=lambda: list(DEFAULT_EXCLUDED_APPS))
     start_at_login: bool = False

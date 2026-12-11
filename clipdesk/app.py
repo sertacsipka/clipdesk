@@ -10,7 +10,7 @@ import uuid
 from pathlib import Path
 from typing import Callable, Dict, List, Optional
 
-from PySide6.QtCore import QObject, QRunnable, Qt, QThreadPool, QTimer, QUrl, Signal
+from PySide6.QtCore import QObject, QPoint, QRunnable, Qt, QThreadPool, QTimer, QUrl, Signal
 from PySide6.QtGui import QCursor, QDesktopServices, QGuiApplication
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import QApplication, QMenu, QMessageBox, QSystemTrayIcon
@@ -18,7 +18,7 @@ from PySide6.QtWidgets import QApplication, QMenu, QMessageBox, QSystemTrayIcon
 from . import APP_NAME, __version__, actions, paths, translate
 from .security import app_matches, normalize_apps
 from .clipboard import ClipboardWatcher, clone_mime, read_mime, store_capture, to_mime
-from .live_engine import LiveEngine, build_snippet_index
+from .live_engine import DELIMITERS, LiveEngine, build_snippet_index
 from .models import KIND_FILES, KIND_IMAGE, KIND_TEXT, ClipContent, Note
 from .platform import get_platform, hotkey_label, parse_hotkey
 from .settings import Settings
@@ -66,6 +66,9 @@ class _Task(QRunnable):
             pass   # uygulama kapanırken iş bitti; sonucu alacak kimse yok
 
 
+SUGGEST_HOTKEY_ID = 900        # öneri kartı açıkken geçici Ctrl+Space
+
+
 def instance_key() -> str:
     user = getpass.getuser() or "user"
     return "ClipDesk-" + hashlib.sha256(user.encode()).hexdigest()[:16]
@@ -110,6 +113,10 @@ class Controller(QObject):
         self._snippet_by_abbr = {}
         self.alarm_cards: Dict[int, object] = {}
         self.main_bubble = None
+        self.suggestion_card = None
+        self._suggest_hotkey_on = False
+        self.selection_bubble = None
+        self.mouse_watcher = None
         self.notes_bubble = None
         self.notes_tray = None
         self._topmost_timer = None
@@ -151,6 +158,7 @@ class Controller(QObject):
         self.paste_queue_total = 0
         if self.settings.live_typing_enabled:
             QTimer.singleShot(500, self.refresh_live_typing)
+        QTimer.singleShot(700, self.refresh_mouse_watcher)
         try:
             QGuiApplication.styleHints().colorSchemeChanged.connect(self._system_theme_changed)
         except AttributeError:
@@ -662,8 +670,11 @@ class Controller(QObject):
         from .settings import BROWSERS
         self._browsers = normalize_apps(BROWSERS)
         want = s.live_typing_enabled and (s.autocorrect_enabled or s.snippet_expansion_enabled)
+        self.engine.checker = self._live_checker if s.live_suggestions_enabled else None
+        want = s.live_typing_enabled and (s.autocorrect_enabled or s.snippet_expansion_enabled
+                                          or s.live_suggestions_enabled)
         if want and not self.live_active:
-            hook = self.platform.create_live_hook(self._live_char, self.engine.reset, self.engine.backspace)
+            hook = self.platform.create_live_hook(self._live_char, self._live_reset, self._live_backspace)
             if hook is None or not hook.start():
                 self.settings.live_typing_enabled = False
                 self.settings.save()
@@ -681,16 +692,85 @@ class Controller(QObject):
             self.live_hook = None
             self.live_active = False
             self.engine.reset()
+        if not self.live_active:
+            self._hide_suggestion()
         self.act_live.blockSignals(True)
         self.act_live.setChecked(self.live_active)
         self.act_live.blockSignals(False)
         if self.panel:
             self.panel.update_status()
+        self.refresh_mouse_watcher()
+
+    # ---- canlı öneri kartı
+    def _live_checker(self, line: str):
+        from . import turkish
+        return turkish.check_text(line, use_system=True)
+
+    def _live_reset(self):
+        self.engine.reset()
+        self._hide_suggestion()
+
+    def _live_backspace(self):
+        self.engine.backspace()
+        self._update_suggestion()
+
+    def _suggest_hotkey_text(self) -> str:
+        return "Meta+Space" if self.platform.name == "macos" else "Ctrl+Space"
+
+    def _update_suggestion(self):
+        issues = self.engine.issues if self.live_active else []
+        if not issues:
+            self._hide_suggestion()
+            return
+        from .ui.spell_ui import SuggestionCard
+        if self.suggestion_card is None:
+            self.suggestion_card = SuggestionCard(hotkey_label(self._suggest_hotkey_text()))
+            self.suggestion_card.fix_requested.connect(self._apply_suggestion)
+            self.suggestion_card.ignore_requested.connect(self._ignore_suggestion)
+            self.suggestion_card.dismissed.connect(self._suggestion_hidden)
+        rect = self.platform.caret_rect()
+        anchor = rect.bottomLeft() if rect is not None else QCursor.pos() + QPoint(0, 18)
+        self.suggestion_card.show_for(issues, self.engine.line, anchor)
+        if not self._suggest_hotkey_on:
+            hk = parse_hotkey(self._suggest_hotkey_text())
+            self._suggest_hotkey_on = bool(hk and self.platform.register_hotkey(
+                SUGGEST_HOTKEY_ID, hk, lambda: self._apply_suggestion(None, None)))
+
+    def _hide_suggestion(self):
+        if self.suggestion_card is not None and self.suggestion_card.isVisible():
+            self.suggestion_card.hide()
+        else:
+            self._suggestion_hidden()
+
+    def _suggestion_hidden(self):
+        if self._suggest_hotkey_on:
+            self.platform.unregister_hotkey(SUGGEST_HOTKEY_ID)
+            self._suggest_hotkey_on = False
+
+    def _apply_suggestion(self, issues, suggestion):
+        """Kelimeyi yerinde düzeltir (geri silip yeniden yazar; pano kullanılmaz)."""
+        if not self.live_hook or not self.engine.issues:
+            self._hide_suggestion()
+            return
+        rep = self.engine.fix(issues, suggestion)
+        if rep is None:
+            return
+
+        def type_it():
+            self.live_hook.type_replacement(rep.backspaces, rep.text)
+            self._update_suggestion()
+
+        self._when_modifiers_released(type_it, 30)
+
+    def _ignore_suggestion(self, issue):
+        self.engine.ignore(issue)
+        self._update_suggestion()
 
     def _live_char(self, ch: str):
         now = time.monotonic()
-        if now - self._last_key > 8:
+        if now - self._last_key > 60:
             self.engine.reset()
+            self._hide_suggestion()
         self._last_key = now
         app_name = self.platform.frontmost_app_name()
         if app_name != self._live_app:
@@ -721,6 +801,73 @@ class Controller(QObject):
                 QTimer.singleShot(80, lambda: self.paste_with_fields(text, from_live=True))
             else:
                 self.live_hook.type_replacement(rep.backspaces, rep.text)
+        if ch in DELIMITERS or ch == "\n":
+            self._update_suggestion()
+
+    # ================================================================ seçim balonu ve yazım denetimi
+    def refresh_mouse_watcher(self):
+        """Seçim balonu (ve 5. aşamadaki teker menüsü) için fare izleyicisini açar/kapatır."""
+        want = self.settings.selection_bubble_enabled or self.settings.middle_click_menu_enabled
+        if want and self.mouse_watcher is None:
+            w = self.platform.create_mouse_watcher(self._on_selection_gesture, self._on_middle_double)
+            if w is not None and w.start():
+                self.mouse_watcher = w
+        elif not want and self.mouse_watcher is not None:
+            self.mouse_watcher.stop()
+            self.mouse_watcher = None
+
+    def _on_selection_gesture(self, pos):
+        if not self.settings.selection_bubble_enabled or QApplication.activeWindow() is not None:
+            return
+        app_name = self.platform.frontmost_app_name()
+        if app_matches(app_name, normalize_apps(self.settings.excluded_apps)) or self.platform.focused_is_password():
+            return
+        from .ui.spell_ui import SelectionBubble
+        if self.selection_bubble is None:
+            self.selection_bubble = SelectionBubble()
+            self.selection_bubble.clicked.connect(self.check_selection)
+        self.selection_bubble.popup(pos)
+
+    def check_selection(self):
+        """Seçili metni kopyalayıp (pano sonra geri yüklenir) üç renkli denetim penceresinde açar."""
+        self.platform.remember_foreground()
+
+        def got(content, backup, reason=None):
+            if reason == "permission":
+                self._permission_toast()
+                return
+            if content is None or content.kind in (KIND_IMAGE, KIND_FILES) or not content.text.strip():
+                self._restore_clipboard(backup)
+                self.toast("Önce bir metin seç", "warn")
+                return
+            self._restore_clipboard(backup)
+            self.open_spell_check(content.text, backup)
+
+        self.copy_selection(got)
+
+    def open_spell_check(self, text: str, backup=None):
+        from . import turkish
+        from .ui.spell_ui import SpellCheckDialog
+        issues = turkish.check_text(text, use_system=True)
+        self._activate_self()
+        dlg = SpellCheckDialog(text, issues)
+        dlg.setWindowIcon(icons.app_icon())
+        dlg.setWindowFlag(Qt.WindowStaysOnTopHint, True)
+        self.platform.activate_window(dlg)
+        if not dlg.exec():
+            self.platform.restore_foreground()
+            return
+        fixed = dlg.fixed_text()
+        if dlg.copy_only:
+            self.copy_content(ClipContent(kind=KIND_TEXT, text=fixed))
+            self.platform.restore_foreground()
+            self.toast("Düzeltilmiş metin panoya kopyalandı")
+            return
+        # Seçim hâlâ duruyor: düzeltilmiş metni üstüne yapıştır, sonra önceki panoyu geri yükle
+        self.paste_content(ClipContent(kind=KIND_TEXT, text=fixed), refocus=True, backup=backup, restore=True)
+
+    def _on_middle_double(self, pos):
+        pass          # 5. aşama: ekran görüntüsü ve OCR hızlı menüsü
 
     # ================================================================ seçili metin işlemleri
     def selection_actions(self):
@@ -752,6 +899,13 @@ class Controller(QObject):
                 self.paste_content(ClipContent(kind=KIND_TEXT, text=func(text)), backup=backup)
             return run
 
+        def spell_check():
+            chosen["done"] = True
+            self._restore_clipboard(backup)
+            QTimer.singleShot(0, lambda: self.open_spell_check(text, backup))
+
+        menu.addAction(icons.icon("wand", p.accent), "Yazım denetle… (yazım · TDK · noktalama)").triggered.connect(
+            spell_check)
         for aid, ic in (("fix", "check"), ("upper", None), ("lower", None), ("title", None), ("sentence", None),
                         ("trim", None), ("ascii", None)):
             a = actions.ACTIONS_BY_ID[aid]
@@ -1357,6 +1511,7 @@ class Controller(QObject):
     # ================================================================ kısayollar
     def reload_hotkeys(self) -> List[str]:
         self.platform.unregister_all()
+        self._suggest_hotkey_on = False
         if not self.platform.supports_hotkeys:
             return []
         handlers = {"panel": self.toggle_panel, "selection_actions": self.selection_actions,
@@ -1445,6 +1600,8 @@ class Controller(QObject):
                 w.close()
             if self.live_hook:
                 self.live_hook.stop()
+            if self.mouse_watcher is not None:
+                self.mouse_watcher.stop()
             self.platform.unregister_all()
             if self.settings.clear_history_on_exit:
                 self.storage.clear_history(keep_pinned=True)

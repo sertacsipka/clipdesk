@@ -137,6 +137,10 @@ class SettingsPage(QWidget):
         self.t_expand.toggled.connect(lambda v: self._set("snippet_expansion_enabled", v, live=True))
         self.t_browsers = Toggle(s.live_skip_browsers)
         self.t_browsers.toggled.connect(lambda v: self._set("live_skip_browsers", v, live=True))
+        self.t_suggest = Toggle(s.live_suggestions_enabled)
+        self.t_suggest.toggled.connect(lambda v: self._set("live_suggestions_enabled", v, live=True))
+        self.t_selbubble = Toggle(s.selection_bubble_enabled)
+        self.t_selbubble.toggled.connect(self._selbubble_toggled)
         self.excluded = QPlainTextEdit("\n".join(s.excluded_apps))
         self.excluded.setFixedHeight(96)
         btn_ex = QPushButton("Listeyi kaydet")
@@ -150,6 +154,13 @@ class SettingsPage(QWidget):
             self._row("Canlı yazımı aç", "Klavye izleme izni gerektirir", self.t_live),
             self._row("Yazım yanlışlarını düzelt", "örn. herkez → herkes, şuan → şu an", self.t_auto),
             self._row("Kısaltmaları aç", "örn. /imza yazıp boşluk → e-posta imzan", self.t_expand),
+            self._row("Öneri kartı", "Yazım (kırmızı), TDK kuralı (turuncu) ya da noktalama (mavi) hatası olunca imlecin "
+                      "yanında odak çalmayan bir kart açılır; " + ("⌃Space" if IS_MAC else "Ctrl+Space") +
+                      " ya da tıklama ile kelime yerinde düzelir. Satırdaki önceki hatalar da kartta kalır.",
+                      self.t_suggest),
+            self._row("Seçim balonu", "Bir uygulamada metni seçince imlecin altında küçük bir düğme belirir; "
+                      "tıklayınca seçili metin denetlenir ve tek tıkla düzeltilip geri yapıştırılır. Yalnız fare "
+                      "tıklamaları izlenir; metin, düğmeye basana kadar okunmaz.", self.t_selbubble),
             self._row("Tarayıcılarda çalışmasın",
                       "Windows, web sayfalarındaki parola alanlarını uygulamalara bildirmez; açık kalması önerilir. "
                       "Klasik Windows parola kutuları her zaman atlanır.", self.t_browsers),
@@ -321,6 +332,10 @@ class SettingsPage(QWidget):
         cb.setCurrentIndex(max(0, idx))
         cb.setFixedWidth(190)
         return cb
+
+    def _selbubble_toggled(self, v: bool):
+        self._set("selection_bubble_enabled", v)
+        self.ctl.refresh_mouse_watcher()
 
     def _set(self, key, value, live=False):
         setattr(self.ctl.settings, key, value)

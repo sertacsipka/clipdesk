@@ -171,7 +171,7 @@ class Issue:
     end: int
     message: str
     suggestion: str
-    kind: str = "rule"          # rule | question | punct | spell
+    kind: str = "rule"          # rule (TDK yazım kuralı) | question (soru eki) | punct (noktalama/boşluk) | spell (sözlük)
     alternatives: tuple = ()
 
     @property
@@ -231,10 +231,15 @@ def check_text(text: str, use_system: bool = True) -> List[Issue]:
     # 3) Noktalama ve boşluk
     for m in re.finditer(r"[ \t]{2,}", text):
         issues.append(Issue(m.start(), m.end(), "Fazla boşluk", " ", "punct"))
+    # "kelime ,sonraki" → "kelime, sonraki" (önceki boşluk silinir, sonrasına boşluk eklenir: tek öneri)
+    for m in re.finditer(r"[ \t]+([,;!?])(?=[^\s\d\"'”’)\]])", text):
+        issues.append(Issue(m.start(), m.end(), "Noktalamadan önce boşluk olmaz, sonra bırakılır", m.group(1) + " ",
+                            "punct"))
     for m in re.finditer(r"[ \t]+([,.;:!?])(?!\d)", text):
         issues.append(Issue(m.start(), m.end(), "Noktalama işaretinden önce boşluk olmaz", m.group(1), "punct"))
     for m in re.finditer(r"([,;!?])(?=[^\s\d\"'”’)\]])", text):
-        issues.append(Issue(m.start(), m.end(), "Noktalama işaretinden sonra boşluk bırakılır", m.group(1) + " "))
+        issues.append(Issue(m.start(), m.end(), "Noktalama işaretinden sonra boşluk bırakılır", m.group(1) + " ",
+                            "punct"))
     for m in re.finditer(r"(?:^|[.!?]\s+)([a-zçğıöşü])", text):
         s = m.start(1)
         issues.append(Issue(s, s + 1, "Cümle büyük harfle başlar", tr_upper(m.group(1))))

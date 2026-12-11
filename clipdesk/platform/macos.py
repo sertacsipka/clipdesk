@@ -124,6 +124,12 @@ class _CarbonHotkeys:
         self.callbacks[hid] = cb
         return True
 
+    def unregister(self, hid: int):
+        ref = self.refs.pop(hid, None)
+        if ref is not None:
+            self.carbon.UnregisterEventHotKey(ref)
+        self.callbacks.pop(hid, None)
+
     def unregister_all(self):
         for ref in self.refs.values():
             self.carbon.UnregisterEventHotKey(ref)
@@ -177,6 +183,9 @@ class MacLiveHook(LiveTypingHook):
                 if Quartz.CGEventGetIntegerValueField(event, Quartz.kCGEventSourceUserData) == EVENT_MARK:
                     return event
                 flags = Quartz.CGEventGetFlags(event)
+                if flags & Quartz.kCGEventFlagMaskControl and not flags & Quartz.kCGEventFlagMaskCommand and \
+                        Quartz.CGEventGetIntegerValueField(event, Quartz.kCGKeyboardEventKeycode) == 49:
+                    return event      # ⌃Space: öneri kartı kısayolu, satır belleği korunur
                 if flags & (Quartz.kCGEventFlagMaskCommand | Quartz.kCGEventFlagMaskControl):
                     self.on_reset()
                     return event
@@ -236,6 +245,57 @@ class MacLiveHook(LiveTypingHook):
                 Quartz.CGEventPost(Quartz.kCGHIDEventTap, ev)
 
 
+class MacMouseWatcher:
+    """NSEvent genel izleyicisi: yalnız fare tıklamaları (izin gerektirmez; tuşlar okunmaz)."""
+
+    def __init__(self, on_selection, on_middle_double):
+        self.on_selection = on_selection
+        self.on_middle_double = on_middle_double
+        self._monitor = None
+        self._down = None
+        self._last_mid = 0.0
+
+    @staticmethod
+    def _qt_point(loc):
+        from PySide6.QtCore import QPoint
+        from PySide6.QtGui import QGuiApplication
+        h = QGuiApplication.primaryScreen().geometry().height()
+        return QPoint(int(loc.x), int(h - loc.y))
+
+    def start(self) -> bool:
+        mask = (AppKit.NSEventMaskLeftMouseDown | AppKit.NSEventMaskLeftMouseUp | AppKit.NSEventMaskOtherMouseDown)
+
+        def handler(event):
+            try:
+                t = event.type()
+                loc = AppKit.NSEvent.mouseLocation()
+                if t == AppKit.NSEventTypeLeftMouseDown:
+                    self._down = (loc.x, loc.y, event.timestamp())
+                elif t == AppKit.NSEventTypeLeftMouseUp and self._down is not None:
+                    dx, dy = loc.x - self._down[0], loc.y - self._down[1]
+                    dt = event.timestamp() - self._down[2]
+                    self._down = None
+                    if (abs(dx) + abs(dy) >= 12 and dt >= 0.12) or event.clickCount() >= 2:
+                        self.on_selection(self._qt_point(loc))
+                elif t == AppKit.NSEventTypeOtherMouseDown and event.buttonNumber() == 2:
+                    now = event.timestamp()
+                    if now - self._last_mid <= AppKit.NSEvent.doubleClickInterval():
+                        self._last_mid = 0.0
+                        self.on_middle_double(self._qt_point(loc))
+                    else:
+                        self._last_mid = now
+            except Exception:
+                log.debug("Fare olayı işlenemedi", exc_info=True)
+
+        self._monitor = AppKit.NSEvent.addGlobalMonitorForEventsMatchingMask_handler_(mask, handler)
+        return self._monitor is not None
+
+    def stop(self) -> None:
+        if self._monitor is not None:
+            AppKit.NSEvent.removeMonitor_(self._monitor)
+            self._monitor = None
+
+
 class MacPlatform(Platform):
     name = "macos"
     supports_hotkeys = True
@@ -277,6 +337,13 @@ class MacPlatform(Platform):
     def unregister_all(self) -> None:
         if self._hotkeys:
             self._hotkeys.unregister_all()
+
+    def unregister_hotkey(self, hotkey_id: int) -> None:
+        if self._hotkeys:
+            self._hotkeys.unregister(hotkey_id)
+
+    def create_mouse_watcher(self, on_selection, on_middle_double):
+        return MacMouseWatcher(on_selection, on_middle_double) if HAVE_PYOBJC else None
 
     # --- odak
     def remember_foreground(self) -> None:
