@@ -1,6 +1,6 @@
 # Sürümler sabitlendi: yeni sürüme geçmeden önce değişiklik notlarını okuyup elle yükseltin.
-PySide6-Essentials==6.10.3
-shiboken6==6.10.3
+PySide6-Essentials==6.12.1
+shiboken6==6.12.1
 cryptography==46.0.3
 cffi==2.0.0
 pycparser==2.23
