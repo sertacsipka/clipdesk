@@ -418,5 +418,5 @@ class MacPlatform(Platform):
             plistlib.dump({"Label": "org.clipdesk.app",
                            "ProgramArguments": ["/usr/bin/open", "-g", "-b", "org.clipdesk.app", "--args", "--background"],
                            "RunAtLoad": True, "ProcessType": "Interactive"}, fh)
-        os.chmod(agent, 0o644)
+        os.chmod(agent, 0o600)   # yalnızca sahibine açık; launchd için yeterli
         return True
