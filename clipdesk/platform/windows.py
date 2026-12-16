@@ -676,8 +676,10 @@ class WindowsPlatform(Platform):
         hwnd = user32.GetForegroundWindow()
         return _process_name(hwnd) if hwnd else ""
 
+    _uia = None
+
     def focused_is_password(self) -> bool:
-        """Klasik Windows metin kutularında ES_PASSWORD biçemini denetler."""
+        """Klasik metin kutularında ES_PASSWORD biçemine, diğerlerinde UI Automation'a bakar."""
         hwnd = user32.GetForegroundWindow()
         if not hwnd:
             return False
@@ -690,8 +692,13 @@ class WindowsPlatform(Platform):
         user32.GetClassNameW(info.hwndFocus, cls, 64)
         if cls.value.lower().startswith(("edit", "richedit", "windowsforms10.edit")):
             style = user32.GetWindowLongW(info.hwndFocus, -16)   # GWL_STYLE
-            return bool(style & 0x20)                             # ES_PASSWORD
-        return False
+            if style & 0x20:                                      # ES_PASSWORD
+                return True
+        # Tarayıcı, Electron, WPF ve UWP parola alanları: UI Automation'ın IsPassword özelliği
+        if self._uia is None:
+            from .win_uia import UIA
+            self._uia = UIA()
+        return self._uia.focused_is_password(int(hwnd))
 
     def modifiers_down(self) -> bool:
         for vk in (VK_SHIFT, VK_CONTROL, VK_MENU, VK_LWIN, VK_RWIN):

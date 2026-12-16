@@ -56,6 +56,16 @@ jobs:
         run: python tools/make_icons.py
       - name: Paketle
         run: pyinstaller --noconfirm packaging/clipdesk.spec
+      - name: macOS imzası (kalıcı sertifika tanımlıysa; yoksa yöntem bir kopyada sınanır)
+        if: runner.os == 'macOS'
+        env:
+          MAC_SIGN_P12: ${{ secrets.MAC_SIGN_P12 }}
+          MAC_SIGN_PASSWORD: ${{ secrets.MAC_SIGN_PASSWORD }}
+        run: |
+          if [ -n "$MAC_SIGN_P12" ]; then ./tools/mac_sign.sh dist/ClipDesk.app
+          else ./tools/mac_sign.sh --dry-run dist/ClipDesk.app; fi
+      - name: Duman testi (paket gerçekten açılıyor mu)
+        run: python tools/smoke_test.py
       - name: Pakette çeviri yardımcısı var mı (macOS)
         if: runner.os == 'macOS'
         run: |
@@ -120,7 +130,11 @@ jobs:
           - **Windows:** \`ClipDesk-*-Windows-Kurulum.exe\` (önerilen) ya da taşınabilir \`…-Windows-x64.zip\`
           - **macOS:** \`ClipDesk-*-macOS.dmg\` ya da \`…-macOS.zip\`
 
-          Paketler şimdilik kod imzalı değildir. Windows'ta "Ek bilgi > Yine de çalıştır", macOS'ta sağ tık > "Aç".
+          Paketler ücretli bir kod imzası taşımaz; ilk açılışta işletim sistemi uyarır:
+          - **Windows:** "Windows bilgisayarınızı korudu" çıkarsa **Ek bilgi > Yine de çalıştır**.
+          - **macOS 15 ve sonrası:** "açılamıyor" uyarısını kapat, **Sistem Ayarları > Gizlilik ve Güvenlik**'in
+            altındaki **Yine de Aç**'a tıkla (macOS 14 ve öncesinde: sağ tık > Aç).
+          - Uygulamanın içinden güncellerken bu uyarı çıkmaz.
 
           ## Doğrulama
           - Özetler: \`SHA256SUMS.txt\`

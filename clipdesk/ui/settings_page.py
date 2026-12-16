@@ -122,8 +122,9 @@ class SettingsPage(QWidget):
                       "tıklayınca seçili metin denetlenir ve tek tıkla düzeltilip geri yapıştırılır. Yalnız fare "
                       "tıklamaları izlenir; metin, düğmeye basana kadar okunmaz.", self.t_selbubble),
             self._row("Tarayıcılarda çalışmasın",
-                      "Windows, web sayfalarındaki parola alanlarını uygulamalara bildirmez; açık kalması önerilir. "
-                      "Klasik Windows parola kutuları her zaman atlanır.", self.t_browsers),
+                      "Parola alanları her zaman atlanır: klasik kutular ve kendini UI Automation ile parola olarak "
+                      "bildiren alanlar (tarayıcılar çoğunlukla bildirir). Bildirmeyen bir web sitesi olabileceği için "
+                      "açık kalması önerilir.", self.t_browsers),
             label("Canlı yazımın hiç çalışmayacağı uygulamalar (her satıra bir ad):", "Muted"),
             self.excluded, hbox(None, btn_ex)]))
 
@@ -375,6 +376,8 @@ class SettingsPage(QWidget):
             self.t_updates.blockSignals(False)
             return
         self._set("update_check_enabled", on)
+        if on:
+            self.ctl.check_for_updates(manual=False, force=True)   # bir sonraki güne kalmasın
 
     def _engine_changed(self):
         self._set("translate_engine", self.engine.currentData())

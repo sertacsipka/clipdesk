@@ -68,6 +68,7 @@ class Settings:
     snippet_single_click_paste: bool = True    # hazır metin başlığına tek tık = yapıştır (düzenleme ayrı düğmeyle)
     update_check_enabled: bool = False         # GitHub'da yeni sürüm denetimi (ağ; açık rıza)
     last_update_check: int = 0
+    update_hint_shown: bool = False            # denetim kapalıysa bir kez "açmak ister misin" hatırlatması
     translate_enabled: bool = False            # Google Çeviri: açık rıza olmadan hiçbir metin dışarı gitmez
     translate_target: str = "en"
     translate_engine: str = "local"            # local (macOS cihaz içi) | google

@@ -84,8 +84,7 @@ class Controller(QObject):
         self.signals = Signals()
         self.settings = Settings.load()
         self.settings.save()          # sürüm geçişi yapıldıysa dosyaya yaz
-        from . import vault
-        self.vault = vault.open_vault()
+        self.vault = self._open_vault()
         self.storage = Storage(vault=self.vault)
         if self.storage.key_mismatch:
             QTimer.singleShot(500, self._key_mismatch_dialog)
@@ -142,6 +141,7 @@ class Controller(QObject):
         self._reminders.start()
         QTimer.singleShot(3000, self._check_reminders)
         QTimer.singleShot(20_000, self.check_for_updates)
+        QTimer.singleShot(45_000, self._update_hint)
         self._update_timer = QTimer(self, interval=6 * 3600_000, timeout=self.check_for_updates)
         self._update_timer.start()
 
@@ -195,6 +195,32 @@ class Controller(QObject):
             if paused and shiboken6.isValid(p):
                 self.platform.pause_topmost(p, False)
 
+    @staticmethod
+    def _open_vault():
+        """Anahtarı açar. İşletim sistemi anahtarı vermezse yeni anahtar üretmek yerine tekrar sorar;
+        yeni anahtar eski verileri kalıcı olarak açılamaz hale getirirdi."""
+        from . import vault
+        while True:
+            try:
+                return vault.open_vault()
+            except vault.KeyAccessError:
+                mac = sys.platform == "darwin"
+                box = QMessageBox(
+                    QMessageBox.Warning, "ClipDesk anahtarına erişilemedi",
+                    ("Verilerini açan anahtar Anahtar Zinciri'nde duruyor, ama macOS ClipDesk'e vermedi. "
+                     "Uygulama güncellenince macOS bir kez izin sorar.\n\n"
+                     "“Tekrar dene”ye bas; macOS sorduğunda Mac'inin giriş parolasını yaz ve "
+                     "“Her zaman izin ver”i seç." if mac else
+                     "Verilerini açan anahtar bu Windows hesabında duruyor, ama şu an açılamadı.\n\n"
+                     "Başka bir Windows hesabıyla mı açtın? Kendi hesabınla dene ya da “Tekrar dene”ye bas.")
+                    + "\n\nVerilerin silinmedi ve yeni anahtar üretilmedi.")
+                retry = box.addButton("Tekrar dene", QMessageBox.AcceptRole)
+                box.addButton("ClipDesk'i kapat", QMessageBox.RejectRole)
+                box.setDefaultButton(retry)
+                box.exec()
+                if box.clickedButton() is not retry:
+                    sys.exit(0)
+
     def _key_mismatch_dialog(self):
         box = QMessageBox(QMessageBox.Warning, "Şifreleme anahtarı bulunamadı",
                           "ClipDesk verilerin bu cihazın anahtar deposundaki anahtarla şifrelenmişti, ama anahtar "
@@ -210,7 +236,15 @@ class Controller(QObject):
         if box.clickedButton() is restore:
             self.restore_backup()
         elif box.clickedButton() is fresh:
-            self.start_fresh()
+            sure = QMessageBox(QMessageBox.Warning, "Temiz başla",
+                               "Açılamayan eski kayıtlar silinmez, veri klasöründe “acilamayan-…” adlı bir klasöre "
+                               "taşınır. Anahtarı bulunmadıkça ClipDesk onları açamaz.\n\nTemiz başlansın mı?",
+                               QMessageBox.Yes | QMessageBox.No)
+            sure.button(QMessageBox.Yes).setText("Temiz başla")
+            sure.button(QMessageBox.No).setText("Vazgeç")
+            sure.setDefaultButton(QMessageBox.No)
+            if sure.exec() == QMessageBox.Yes:
+                self.start_fresh()
 
     def start_fresh(self):
         """Açılamayan eski veritabanını silmeden yana alır ve temiz başlar."""
@@ -1078,9 +1112,11 @@ class Controller(QObject):
         self._activate_self()
         return box.exec() == QMessageBox.Yes
 
-    def check_for_updates(self, manual: bool = False):
+    def check_for_updates(self, manual: bool = False, force: bool = False):
         if not manual:
-            if not self.settings.update_check_enabled or time.time() - self.settings.last_update_check < 86400:
+            if not self.settings.update_check_enabled:
+                return
+            if not force and time.time() - self.settings.last_update_check < 86400:
                 return
         from . import updates
 
@@ -1108,6 +1144,16 @@ class Controller(QObject):
                 self.toast(f"Sürüm denetlenemedi: {msg}", "error", 4000)
 
         self.run_async(lambda: updates.release_info(self.REPO), done, fail)
+
+    def _update_hint(self):
+        """Denetim kapalıysa bir kez, odak çalmadan hatırlat (kutu açmaz)."""
+        if self.quitting or self.settings.update_check_enabled or self.settings.update_hint_shown:
+            return
+        self.settings.update_hint_shown = True
+        self.save_settings()
+        msg = ("Yeni ClipDesk sürümlerinden haberin olsun ister misin? Ayarlar > “Yeni sürümleri denetle”yi "
+               "açarsan günde bir kez denetlenir; tepsi menüsündeki “Güncellemeleri denetle” ile elle de bakabilirsin.")
+        self.toast(msg, "spark", 9000)
 
     def update_action(self):
         """Tepsideki güncelleme seçeneği: yeni sürüm biliniyorsa yükle, değilse denetle."""
@@ -1169,6 +1215,8 @@ class Controller(QObject):
         if info:
             self.act_update.setText(f"⬆  ClipDesk {info['version']} sürümünü yükle")
             self.act_update.setToolTip("Tıkla: indir, doğrula ve kur")
+            if getattr(self, "tray", None) is not None:
+                self.tray.setToolTip(f"ClipDesk {__version__} · yeni sürüm hazır: {info['version']}")
         else:
             self.act_update.setText(f"Güncellemeleri denetle  (sürüm {__version__})")
 
@@ -1885,7 +1933,31 @@ class Controller(QObject):
         self.toast("Not arşivlendi" if archived else "Not arşivden çıkarıldı")
 
 
+SMOKE_FLAG = "--smoke-test"
+
+
+def _smoke_write(text: str) -> None:
+    out = os.environ.get("CLIPDESK_SMOKE_OUT")
+    if out:
+        with open(out, "a", encoding="utf-8") as fh:
+            fh.write(text + "\n")
+
+
 def run(argv) -> int:
+    smoke = SMOKE_FLAG in argv
+    if smoke:
+        # Paket duman testi (CI): uygulama gerçekten açılıyor, panel sayfaları kuruluyor mu?
+        # Çıktı CLIPDESK_SMOKE_OUT dosyasına yazılır (Windows paketinde konsol yok).
+        try:
+            return _run(argv, smoke=True)
+        except BaseException as exc:   # noqa: BLE001 — hata iletisi pencere açmasın, dosyaya yazılsın
+            import traceback
+            _smoke_write("SMOKE FAIL\n" + "".join(traceback.format_exception(type(exc), exc, exc.__traceback__)))
+            return 1
+    return _run(argv)
+
+
+def _run(argv, smoke: bool = False) -> int:
     app = QApplication(argv)
     app.setApplicationName(APP_NAME)
     app.setApplicationDisplayName(APP_NAME)
@@ -1896,7 +1968,7 @@ def run(argv) -> int:
     app.setFont(theme.base_font())
 
     # tek kopya: ikinci açılış ilk kopyanın panelini açar
-    key = instance_key()
+    key = instance_key() + ("-smoke" if smoke else "")
     sock = QLocalSocket()
     sock.connectToServer(key)
     if sock.waitForConnected(300):
@@ -1910,9 +1982,37 @@ def run(argv) -> int:
     server.setSocketOptions(QLocalServer.UserAccessOption)
     server.listen(key)
 
+    if smoke:
+        st = Settings.load()
+        st.show_welcome = False
+        st.save()
     ctl = Controller(app)
     ctl.server = server
-    if not ctl.settings.show_welcome and "--background" not in argv:
+    if smoke:
+        errors = []
+        prev_hook = sys.excepthook
+
+        def hook(exc_type, exc, tb):
+            import traceback
+            errors.append("".join(traceback.format_exception(exc_type, exc, tb)))
+            prev_hook(exc_type, exc, tb)
+
+        sys.excepthook = hook
+        from .ui.panel import PAGES
+        steps = [(lambda k=k: ctl.show_panel(k)) for k, _t, _c in PAGES]
+
+        def finish():
+            if errors:
+                _smoke_write("SMOKE FAIL\n" + "\n".join(errors))
+                app.exit(2)
+            else:
+                _smoke_write(f"SMOKE OK {__version__} {ctl.platform.name}")
+                ctl.quit()
+
+        for i, step in enumerate(steps):
+            QTimer.singleShot(1500 + i * 400, step)
+        QTimer.singleShot(1500 + len(steps) * 400 + 1500, finish)
+    elif not ctl.settings.show_welcome and "--background" not in argv:
         # Elle açıldıysa paneli göster; açılışta otomatik başlatmada (--background) sessiz kal.
         QTimer.singleShot(300, ctl.show_panel)
 

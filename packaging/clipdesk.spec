@@ -30,6 +30,33 @@ a = Analysis(
     noarchive=False,
 )
 pyz = PYZ(a.pure)
+
+version_info = None
+if IS_WIN:
+    # Sürüm bilgisi (Özellikler > Ayrıntılar): imzasız paketlerde antivirüs yanlış alarmını azaltır.
+    from PyInstaller.utils.win32.versioninfo import (FixedFileInfo, StringFileInfo, StringStruct, StringTable,
+                                                     VarFileInfo, VarStruct, VSVersionInfo)
+    import re as _re
+    _ver = _re.search(r'__version__\s*=\s*"([^"]+)"', (ROOT / "clipdesk" / "__init__.py").read_text()).group(1)
+    _nums = tuple(int(n) for n in _ver.split(".")[:3]) + (0,)
+    version_info = VSVersionInfo(
+        ffi=FixedFileInfo(filevers=_nums, prodvers=_nums),
+        kids=[
+            StringFileInfo([StringTable("041F04B0", [
+                StringStruct("CompanyName", "ClipDesk (açık kaynak)"),
+                StringStruct("FileDescription", "ClipDesk"),
+                StringStruct("FileVersion", _ver),
+                StringStruct("InternalName", "ClipDesk"),
+                StringStruct("LegalCopyright", "MIT Lisansı"),
+                StringStruct("OriginalFilename", "ClipDesk.exe"),
+                StringStruct("ProductName", "ClipDesk"),
+                StringStruct("ProductVersion", _ver),
+                StringStruct("Comments", "https://github.com/sertacsipka/clipdesk"),
+            ])]),
+            VarFileInfo([VarStruct("Translation", [0x041F, 1200])]),
+        ],
+    )
+
 exe = EXE(
     pyz, a.scripts, [],
     exclude_binaries=True,
@@ -38,6 +65,7 @@ exe = EXE(
     icon=str(ROOT / "assets" / ("icon.icns" if IS_MAC else "icon.ico")),
     codesign_identity=None,        # imzalama ayrı adımda: packaging/README.md
     entitlements_file=None,
+    version=version_info,
 )
 coll = COLLECT(exe, a.binaries, a.datas, strip=False, upx=False, name="ClipDesk")
 
@@ -50,8 +78,8 @@ if IS_MAC:
         info_plist={
             "CFBundleName": "ClipDesk",
             "CFBundleDisplayName": "ClipDesk",
-            "CFBundleShortVersionString": "2.5.1",
-            "CFBundleVersion": "2.5.1",
+            "CFBundleShortVersionString": "2.6.0",
+            "CFBundleVersion": "2.6.0",
             "LSUIElement": True,                     # Dock simgesi yok, menü çubuğunda yaşar
             "LSMinimumSystemVersion": "11.0",
             "NSHighResolutionCapable": True,

@@ -11,8 +11,9 @@ Klavye dinleme ve Google Çeviri kapalı gelir. Ayrıntılar: [SECURITY.md](SECU
 ## İndirme
 
 [Sürümler](../../releases) sayfasından indir: Windows için kurulum sihirbazı (`…-Windows-Kurulum.exe`,
-yönetici izni istemez) ya da taşınabilir zip; macOS için DMG ya da zip. Paketler şimdilik kod imzalı
-değildir: Windows'ta "Ek bilgi > Yine de çalıştır", macOS'ta sağ tık > "Aç" ile açılır.
+yönetici izni istemez) ya da taşınabilir zip; macOS için DMG ya da zip. Paketler ücretli bir kod
+imzası taşımaz: Windows'ta "Ek bilgi > Yine de çalıştır"; macOS 15 ve sonrasında ilk açılış uyarısından
+sonra Sistem Ayarları > Gizlilik ve Güvenlik > "Yine de Aç" (macOS 14 ve öncesinde sağ tık > "Aç").
 
 Doğrulama: her sürümde `SHA256SUMS.txt` ve GitHub kaynak kanıtı (build provenance) bulunur.
 Dosyanın bu depoda, bu iş akışıyla derlendiğini doğrulamak için:

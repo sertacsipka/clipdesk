@@ -30,11 +30,20 @@ log = logging.getLogger(__name__)
 TEXT_PREFIX = "e1:"
 BLOB_MAGIC = b"CDE1"
 SERVICE = "org.clipdesk.app"
+ERR_SEC_ITEM_NOT_FOUND = -25300
+ERR_SEC_DUPLICATE_ITEM = -25299
 ACCOUNT = "data-key"
 
 
 class VaultError(Exception):
     pass
+
+
+class KeyAccessError(VaultError):
+    """Anahtar depoda var ama işletim sistemi şu an vermedi (izin reddedildi, kilitli, iptal edildi).
+
+    Bu durumda yeni anahtar ÜRETİLMEZ: yeni anahtar eskisinin yerine geçer ve eski veriler bir daha açılamaz.
+    """
 
 
 class Vault:
@@ -92,7 +101,11 @@ def _mac_load() -> Optional[bytes]:
     status, result = Security.SecItemCopyMatching(query, None)
     if status == 0 and result is not None:
         return bytes(result)
-    return None
+    if status == ERR_SEC_ITEM_NOT_FOUND:
+        return None
+    # Uygulama güncellenince imzası değişir; macOS anahtara erişim için izin sorar. "Reddet", iptal ya da
+    # kilitli anahtar zinciri "anahtar yok" sayılmamalı.
+    raise KeyAccessError(f"Anahtar Zinciri anahtarı vermedi ({status})")
 
 
 def _mac_store(key: bytes) -> None:
@@ -100,13 +113,15 @@ def _mac_store(key: bytes) -> None:
     from Foundation import NSData
     base = {Security.kSecClass: Security.kSecClassGenericPassword, Security.kSecAttrService: SERVICE,
             Security.kSecAttrAccount: ACCOUNT}
-    Security.SecItemDelete(base)
+    # Var olan anahtar asla silinmez ya da üzerine yazılmaz (eski verilerin tek anahtarı olabilir).
     item = dict(base)
     item[Security.kSecValueData] = NSData.dataWithBytes_length_(key, len(key))
     item[Security.kSecAttrAccessible] = Security.kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
     item[Security.kSecAttrLabel] = "ClipDesk veri anahtarı"
     status = Security.SecItemAdd(item, None)
     status = status[0] if isinstance(status, tuple) else status
+    if status == ERR_SEC_DUPLICATE_ITEM:
+        raise KeyAccessError("Anahtar Zinciri'nde ClipDesk anahtarı zaten var ama okunamadı")
     if status != 0:
         raise VaultError(f"Anahtar Zinciri'ne yazılamadı ({status})")
 
@@ -145,11 +160,16 @@ def _win_load() -> Optional[bytes]:
     p = _win_key_file()
     if not p.is_file():
         return None
-    return _dpapi(p.read_bytes(), protect=False)
+    try:
+        return _dpapi(p.read_bytes(), protect=False)
+    except VaultError as exc:
+        raise KeyAccessError(str(exc)) from exc
 
 
 def _win_store(key: bytes) -> None:
     p = _win_key_file()
+    if p.exists():
+        raise KeyAccessError("Anahtar dosyası zaten var; üzerine yazılmaz")
     tmp = p.with_suffix(".tmp")
     tmp.write_bytes(_dpapi(key, protect=True))
     os.replace(tmp, p)
@@ -180,7 +200,10 @@ def store_key(key: bytes) -> None:
 
 
 def open_vault(create: bool = True) -> Optional[Vault]:
-    """Anahtar deposundaki anahtarla bir Vault döndürür; yoksa (create=True ise) yenisini üretir."""
+    """Anahtar deposundaki anahtarla bir Vault döndürür; yoksa (create=True ise) yenisini üretir.
+
+    Anahtar depoda olduğu halde verilmezse KeyAccessError yükseltir (yeni anahtar üretilmez).
+    """
     if os.environ.get("CLIPDESK_NO_KEYSTORE") or not keystore_available():
         return None
     try:
@@ -191,6 +214,9 @@ def open_vault(create: bool = True) -> Optional[Vault]:
             if load_key() != key:
                 raise VaultError("Anahtar kaydedildi ama geri okunamadı")
         return Vault(key) if key else None
+    except KeyAccessError:
+        log.warning("Anahtar deposu anahtarı vermedi; yeni anahtar üretilmedi")
+        raise
     except Exception:
         log.exception("Anahtar deposuna erişilemedi; veriler şifrelenmeden saklanacak")
         return None
