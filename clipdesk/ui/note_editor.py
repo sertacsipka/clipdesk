@@ -4,17 +4,31 @@ from __future__ import annotations
 import time
 from datetime import datetime
 
-from PySide6.QtCore import QDate, QLocale, Qt, QTimer, Signal
+from PySide6.QtCore import QDate, QLocale, QRegularExpression, Qt, QTimer, Signal
+from PySide6.QtGui import QRegularExpressionValidator
 from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QDateEdit, QFrame, QLineEdit, QPlainTextEdit,
                                QPushButton, QScrollArea, QSizePolicy, QToolButton, QWidget)
 
 from ..actions import REPEATS
 from ..models import NOTE_COLOR_NAMES, NOTE_COLORS, PRIORITIES
 from . import icons, theme
-from .note_dialogs import ReminderPicker, color_icon, quick_times
+from .note_dialogs import color_icon, quick_times
 from .widgets import SpellHighlighter, hbox, label, vbox
 
 PANE_WIDTH = 300
+TIME_SLOTS = [f"{h:02d}:{m:02d}" for h in range(24) for m in (0, 30)]
+
+
+def parse_time(text: str):
+    """'14:30', '14.30', '1430', '9:05' → (saat, dakika); geçersizse None."""
+    t = text.strip().replace(".", ":")
+    if ":" not in t and t.isdigit() and len(t) in (3, 4):
+        t = t[:-2] + ":" + t[-2:]
+    try:
+        h, m = (int(x) for x in t.split(":"))
+    except ValueError:
+        return None
+    return (h, m) if 0 <= h <= 23 and 0 <= m <= 59 else None
 
 
 class NoteEditorPane(QFrame):
@@ -25,6 +39,7 @@ class NoteEditorPane(QFrame):
         self.ctl = ctl
         self.note_id = None
         self._loading = False
+        self._saving = False
         self.setObjectName("NoteEditor")
         self.setFixedWidth(PANE_WIDTH)
         self.setStyleSheet("#NoteEditor { background: rgba(127,127,127,0.07); border-radius: 14px; }")
@@ -83,25 +98,39 @@ class NoteEditorPane(QFrame):
         self.date.setEnabled(False)
         self.has_date.toggled.connect(self.date.setEnabled)
 
-        # hatırlatıcı
-        self.alarm_label = label("", "Muted", wrap=True)
+        # saat (hatırlatıcı): tarih satırının hemen altında, açılır pencere yok
+        self.has_time = QCheckBox("⏰ Saat")
+        self.has_time.setToolTip("İşaretlersen seçilen gün ve saatte hatırlatılır")
+        self.time = QComboBox()
+        self.time.setEditable(True)
+        self.time.addItems(TIME_SLOTS)
+        self.time.setMaxVisibleItems(12)
+        self.time.lineEdit().setValidator(QRegularExpressionValidator(
+            QRegularExpression(r"^([01]?\d|2[0-3])([:.]?[0-5]\d)?$")))
+        self.time.setCurrentText("09:00")
+        self.time.setAccessibleName("Hatırlatma saati")
+        self.time.setToolTip("Listeden seç ya da yaz (örn. 14:20)")
+        self.repeat = QComboBox()
+        for key, name in REPEATS.items():
+            self.repeat.addItem(name, key)
+        self.repeat.setAccessibleName("Tekrar")
+        self.time.setEnabled(False)
+        self.repeat.setEnabled(False)
+        for cb in (self.has_date, self.has_time):
+            cb.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)     # yazısı sıkışıp kaybolmasın
+        self.time.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.repeat.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.repeat_label = label("🔁 Tekrar", "")
+        self.repeat_row = QWidget()
+        self.repeat_row.setVisible(False)
+        self.alarm_hint = label("", "Muted", wrap=True)
         quick = []
-        for text, ts in quick_times():
+        for text, _ts in quick_times():
             b = QPushButton(text)
             b.setProperty("quick", True)
-            b.clicked.connect(lambda _=False, t=ts, tx=text: self._quick_alarm(tx))
+            b.clicked.connect(lambda _=False, tx=text: self._quick_alarm(tx))
             quick.append(b)
         self._quick_buttons = quick
-        self.btn_alarm = QPushButton(icons.icon("bell", p.text), "")
-        self.btn_alarm.setToolTip("Hatırlatıcı: takvimden tarih, saat ve tekrar seç")
-        self.btn_alarm.setAccessibleName("Hatırlatıcıyı takvimden kur")
-        self.btn_alarm.clicked.connect(self._pick_alarm)
-        self.btn_alarm_off = QToolButton()
-        self.btn_alarm_off.setIcon(icons.icon("close", p.muted, 14))
-        self.btn_alarm_off.setToolTip("Hatırlatıcıyı kaldır")
-        self.btn_alarm_off.setAccessibleName("Hatırlatıcıyı kaldır")
-        self.btn_alarm_off.setAutoRaise(True)
-        self.btn_alarm_off.clicked.connect(self._clear_alarm)
 
         self.btn_to_cal = QPushButton(icons.icon("calendar", p.text), "")
         self.btn_to_cal.setToolTip("Takvime ekle: Outlook / Apple Takvim (.ics) ya da Google Takvim")
@@ -122,11 +151,17 @@ class NoteEditorPane(QFrame):
 
         form = QWidget()
         self.has_date.setText("📅 Tarih")
-        bell = label("⏰", "")
+        w = max(self.has_date.sizeHint().width(), self.has_time.sizeHint().width(),
+                self.repeat_label.sizeHint().width())
+        for x in (self.has_date, self.has_time, self.repeat_label):
+            x.setFixedWidth(w)                         # üç satır hizalı dursun
+        self.repeat_row.setLayout(hbox(self.repeat_label, self.repeat, spacing=6, margins=(0, 0, 0, 0)))
         form.setLayout(vbox(
             self.title,
             hbox(self.has_date, self.date, spacing=6),
-            hbox(bell, self.alarm_label, None, self.btn_alarm_off, self.btn_alarm, spacing=4),
+            hbox(self.has_time, self.time, spacing=6),
+            self.repeat_row,
+            self.alarm_hint,
             hbox(*quick, spacing=4),
             self.body,
             hbox(*swatches, None, spacing=0),
@@ -150,8 +185,11 @@ class NoteEditorPane(QFrame):
         self.tags.textChanged.connect(self._changed)
         self.priority.currentIndexChanged.connect(self._changed)
         self.category.currentTextChanged.connect(self._changed)
-        self.has_date.toggled.connect(self._changed)
-        self.date.dateChanged.connect(self._changed)
+        self.has_date.toggled.connect(self._date_toggled)
+        self.has_time.toggled.connect(self._time_toggled)
+        self.date.dateChanged.connect(self._schedule_changed)
+        self.time.currentTextChanged.connect(self._schedule_changed)
+        self.repeat.currentIndexChanged.connect(self._schedule_changed)
         ctl.signals.notes_changed.connect(self._external_change)
         self.hide()
 
@@ -186,27 +224,94 @@ class NoteEditorPane(QFrame):
             self.category.blockSignals(False)
             if self.tags.text() != n.tags:
                 self.tags.setText(n.tags)
-            self.has_date.setChecked(bool(n.due_at))
-            self.date.setEnabled(bool(n.due_at))
-            if n.due_at:
-                self.date.setDate(QDate.fromString(time.strftime("%Y-%m-%d", time.localtime(n.due_at)), "yyyy-MM-dd"))
-            self._show_alarm(n)
+            self._load_schedule(n)
             self.btn_desktop.setText("  Masaüstünde öne getir" if n.is_open else "  Masaüstünde göster")
         finally:
             self._loading = False
 
-    def _show_alarm(self, n):
-        if n.remind_at and not n.reminded:
-            rep = f" · {REPEATS[n.repeat].lower()}" if n.repeat in REPEATS and n.repeat else ""
-            self.alarm_label.setText("⏰ " + time.strftime("%d.%m.%Y %H:%M", time.localtime(n.remind_at)) + rep)
-            self.btn_alarm_off.setVisible(True)
+    def _load_schedule(self, n):
+        """Tarih, saat ve tekrar alanlarını nottan doldurur (sinyaller kapalı)."""
+        widgets = (self.has_date, self.date, self.has_time, self.time, self.repeat)
+        for w in widgets:
+            w.blockSignals(True)
+        try:
+            alarm = bool(n.remind_at and not n.reminded)
+            ts = n.remind_at if alarm else n.due_at
+            self.has_date.setChecked(bool(ts))
+            if ts:
+                self.date.setDate(QDate.fromString(time.strftime("%Y-%m-%d", time.localtime(ts)), "yyyy-MM-dd"))
+            self.has_time.setChecked(alarm)
+            if alarm:
+                self.time.setCurrentText(time.strftime("%H:%M", time.localtime(n.remind_at)))
+            self.repeat.setCurrentIndex(max(0, self.repeat.findData(n.repeat if alarm else "")))
+        finally:
+            for w in widgets:
+                w.blockSignals(False)
+        self._sync_enabled()
+        self._update_hint()
+
+    def _sync_enabled(self):
+        self.date.setEnabled(self.has_date.isChecked())
+        self.time.setEnabled(self.has_time.isChecked())
+        self.repeat.setEnabled(self.has_time.isChecked())
+        self.repeat_row.setVisible(self.has_time.isChecked())
+
+    def _date_toggled(self, on: bool):
+        if not on and self.has_time.isChecked():
+            self.has_time.blockSignals(True)
+            self.has_time.setChecked(False)           # tarihsiz saat olmaz
+            self.has_time.blockSignals(False)
+        self._schedule_changed()
+
+    def _time_toggled(self, on: bool):
+        if on and not self.has_date.isChecked():
+            self.has_date.blockSignals(True)
+            self.has_date.setChecked(True)            # saat seçilince gün bugün (saat geçtiyse yarın)
+            self.has_date.blockSignals(False)
+            hm = parse_time(self.time.currentText()) or (9, 0)
+            today = datetime.now()
+            when = today.replace(hour=hm[0], minute=hm[1], second=0, microsecond=0)
+            self.date.blockSignals(True)
+            self.date.setDate(QDate.currentDate().addDays(1 if when <= today else 0))
+            self.date.blockSignals(False)
+        self._schedule_changed()
+
+    def _schedule_changed(self, *_):
+        self._sync_enabled()
+        self._update_hint()
+        self._changed()
+
+    def reminder_ts(self) -> float:
+        """Seçili gün ve saatin zaman damgası; saat kapalı ya da geçersizse 0."""
+        if not (self.has_time.isChecked() and self.has_date.isChecked()):
+            return 0.0
+        hm = parse_time(self.time.currentText())
+        if hm is None:
+            return 0.0
+        d = self.date.date()
+        return datetime(d.year(), d.month(), d.day(), hm[0], hm[1]).timestamp()
+
+    def _update_hint(self):
+        if not self.has_time.isChecked():
+            self.alarm_hint.setText("Saat seçersen o gün ve saatte hatırlatılır." if self.has_date.isChecked()
+                                    else "")
+            self.alarm_hint.setVisible(self.has_date.isChecked())
+            return
+        ts = self.reminder_ts()
+        self.alarm_hint.setVisible(True)
+        if not ts:
+            self.alarm_hint.setText("Saati 14:30 gibi yaz.")
+        elif ts <= time.time() and not self.repeat.currentData():
+            self.alarm_hint.setText("⚠️ Bu saat geçti; hatırlatma çalmaz.")
         else:
-            self.alarm_label.setText("Hatırlatıcı yok")
-            self.btn_alarm_off.setVisible(False)
+            rep = self.repeat.currentData()
+            self.alarm_hint.setText("Hatırlatma: " + QLocale(QLocale.Turkish, QLocale.Turkey).toString(
+                self.date.date(), "d MMMM ddd") + time.strftime(" %H:%M", time.localtime(ts))
+                + (f" · {REPEATS[rep].lower()}" if rep else ""))
 
     def _external_change(self):
         """Masaüstü penceresinden ya da kart menüsünden yapılan değişiklikleri yansıt (yazarken dokunma)."""
-        if self.note_id is None or not self.isVisible() or self._timer.isActive():
+        if self.note_id is None or not self.isVisible() or self._timer.isActive() or self._saving:
             return
         n = self.ctl.storage.get_note(self.note_id)
         if n is None or n.archived:
@@ -215,7 +320,8 @@ class NoteEditorPane(QFrame):
             self.closed.emit()
             return
         if self.title.hasFocus() or self.body.hasFocus() or self.tags.hasFocus():
-            self._show_alarm(n)
+            if not (self.time.hasFocus() or self._timer.isActive()):
+                self._load_schedule(n)
             return
         self._load(n)
 
@@ -235,12 +341,26 @@ class NoteEditorPane(QFrame):
         if self.has_date.isChecked():
             d = self.date.date()
             due = datetime(d.year(), d.month(), d.day(), 12, 0).timestamp()
+        n = self.ctl.storage.get_note(self.note_id)
+        if n is not None:
+            remind, rep = self.reminder_ts(), (self.repeat.currentData() or "")
+            if remind and remind <= time.time() and not rep:
+                remind = 0.0                                 # geçmiş saat: kurulmaz (ipucu uyarır)
+            active = bool(n.remind_at and not n.reminded)
+            if remind and (remind != n.remind_at or rep != n.repeat or not active):
+                self.ctl.storage.update_note(self.note_id, remind_at=remind, repeat=rep, reminded=False)
+            elif not remind and active and not self.has_time.isChecked():
+                self.ctl.storage.update_note(self.note_id, remind_at=0, repeat="", reminded=False)
         self.ctl.storage.update_note(
             self.note_id, title=self.title.text().strip()[:200], body=self.body.toPlainText(),
             color=checked.property("color_key") if checked else "sun", priority=int(self.priority.currentData()),
             category=self.category.currentText().strip()[:40], tags=tags, due_at=due)
         self.header.setText("Not")
-        self.ctl.signals.notes_changed.emit()
+        self._saving = True                      # kendi kaydımız alanları yeniden doldurmasın
+        try:
+            self.ctl.signals.notes_changed.emit()
+        finally:
+            self._saving = False
 
     def close_editor(self, silent: bool = False):
         if self.note_id:
@@ -256,32 +376,20 @@ class NoteEditorPane(QFrame):
     # ------------------------------------------------------------------ alarm
     def _quick_alarm(self, text: str):
         ts = dict(quick_times())[text]          # tıklandığı ana göre yeniden hesapla
+        lt = time.localtime(ts)
+        for w in (self.has_date, self.date, self.has_time, self.time, self.repeat):
+            w.blockSignals(True)
+        self.has_date.setChecked(True)
+        self.date.setDate(QDate(lt.tm_year, lt.tm_mon, lt.tm_mday))
+        self.has_time.setChecked(True)
+        self.time.setCurrentText(time.strftime("%H:%M", lt))
+        self.repeat.setCurrentIndex(0)
+        for w in (self.has_date, self.date, self.has_time, self.time, self.repeat):
+            w.blockSignals(False)
+        self._sync_enabled()
+        self._update_hint()
         self.save()
-        self.ctl.storage.update_note(self.note_id, remind_at=ts, repeat="", reminded=False)
-        self.ctl.signals.notes_changed.emit()
-        self._show_alarm(self.ctl.storage.get_note(self.note_id))
-        self.ctl.toast("Hatırlatıcı kuruldu: " + time.strftime("%d.%m %H:%M", time.localtime(ts)))
-
-    def _pick_alarm(self):
-        n = self.ctl.storage.get_note(self.note_id)
-        if n is None:
-            return
-        start = n.remind_at
-        if not start and self.has_date.isChecked():       # takvim tarihi varsa o günün 09:00'u önerilir
-            d = self.date.date()
-            start = datetime(d.year(), d.month(), d.day(), 9, 0).timestamp()
-        d = ReminderPicker(start, self, n.repeat)
-        if d.exec():
-            self.save()
-            self.ctl.storage.update_note(self.note_id, remind_at=d.value(),
-                                         repeat="" if d.remove else d.repeat.currentData(), reminded=False)
-            self.ctl.signals.notes_changed.emit()
-            self._show_alarm(self.ctl.storage.get_note(self.note_id))
-
-    def _clear_alarm(self):
-        self.ctl.storage.update_note(self.note_id, remind_at=0, repeat="", reminded=False)
-        self.ctl.signals.notes_changed.emit()
-        self._show_alarm(self.ctl.storage.get_note(self.note_id))
+        self.ctl.toast("Hatırlatıcı kuruldu: " + time.strftime("%d.%m %H:%M", lt))
 
     # ------------------------------------------------------------------ eylemler
     def _to_desktop(self):
