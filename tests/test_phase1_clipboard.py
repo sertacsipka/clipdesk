@@ -25,10 +25,6 @@ def st(tmp_path, request):
 
 def test_formats_roundtrip_clip_slot_snippet(st):
     fm = {WIN_RTF: b"{\\rtf1 kal\\'fdn}", WIN_BIFF: bytes(range(256)) * 10}
-    cid = st.add_clip(ClipContent(kind="html", text="tablo", html="<table></table>", formats=fm))
-    assert st.get_clip(cid).content.formats == fm
-    assert st.list_clips()[0].content.formats == {}          # liste hızlı kalsın: ham biçim yüklenmez
-    assert st.clip_formats(cid) == fm
     st.set_slot(3, ClipContent(kind="html", text="t", html="<b>t</b>", formats=fm))
     assert st.get_slot(3).content.formats == fm
     sid = st.save_snippet(Snippet(id=None, title="İmza", text="Saygılarımla", html="<p><b>Saygılarımla</b></p>",
@@ -43,20 +39,18 @@ def test_formats_roundtrip_clip_slot_snippet(st):
 def test_migration_from_v3_keeps_data(tmp_path):
     db = tmp_path / "old.sqlite"
     s = Storage(db, tmp_path / "img")
-    s.add_clip(ClipContent(text="eski kayıt"))
     s.set_slot(1, ClipContent(text="yuva"))
     s.save_snippet(Snippet(id=None, text="metin"))
     s.close()
     con = sqlite3.connect(db)        # v3'e geri çevir: yeni sütunlar olmadan
     con.executescript("""
-        ALTER TABLE clips DROP COLUMN formats; ALTER TABLE slots DROP COLUMN formats;
+        ALTER TABLE slots DROP COLUMN formats;
         ALTER TABLE slots DROP COLUMN pinned; ALTER TABLE snippets DROP COLUMN html;
         ALTER TABLE snippets DROP COLUMN formats; DROP TABLE slot_history; PRAGMA user_version=3;""")
     con.close()
     s = Storage(db, tmp_path / "img")
     from clipdesk.storage import SCHEMA_VERSION
     assert s.db.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
-    assert s.list_clips()[0].content.text == "eski kayıt"
     assert s.get_slot(1).content.text == "yuva" and not s.get_slot(1).pinned
     assert s.list_snippets()[0].text == "metin"
     s.close()

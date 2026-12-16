@@ -1,6 +1,6 @@
 """Verilerin diskte şifrelenmesi.
 
-Pano geçmişi, yuvalar, hazır metinler, notlar ve görseller AES-256-GCM ile şifrelenir.
+Panolar, hazır metinler, notlar ve görseller AES-256-GCM ile şifrelenir.
 256 bitlik veri anahtarı işletim sisteminin anahtar deposunda durur:
 - macOS: Anahtar Zinciri (yalnızca bu cihaz, ilk kilit açılıştan sonra erişilebilir)
 - Windows: DPAPI ile kullanıcı hesabına bağlı olarak şifrelenmiş bir dosya

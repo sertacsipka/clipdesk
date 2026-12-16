@@ -1,10 +1,11 @@
 """Hassas içerik algılama ve HTML temizleme.
 
-ClipDesk kopyalanan her şeyi görür; bu yüzden şunları geçmişe yazmaz:
-- Parola yöneticilerinin "gizli" olarak işaretlediği pano içerikleri
+ClipDesk kopyalananları izlemez ve kendiliğinden kaydetmez. Kullanıcı bir şeyi bilerek panoya ya da hazır
+metne kaydederken:
+- Parola yöneticilerinin "gizli" olarak işaretlediği pano içerikleri hiç kaydedilmez
   (macOS: org.nspasteboard.ConcealedType vb., Windows: ExcludeClipboardContentFromMonitorProcessing vb.)
-- Kredi kartı numarası (Luhn denetimi), IBAN, T.C. kimlik numarası
-- Özel anahtarlar, erişim jetonları (API key, GitHub/Slack/AWS/OpenAI/Anthropic), JWT
+- Kredi kartı numarası (Luhn denetimi), IBAN, T.C. kimlik numarası, özel anahtar ve erişim jetonu
+  (API key, GitHub/Slack/AWS/OpenAI/Anthropic), JWT içeren metin için önce onay istenir.
 """
 from __future__ import annotations
 

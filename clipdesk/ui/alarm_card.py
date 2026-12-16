@@ -25,6 +25,8 @@ class AlarmCard(QWidget):
         self.ctl = ctl
         self.note = note
         self.setAttribute(Qt.WA_TranslucentBackground)
+        # macOS: araç pencereleri uygulama arka plana geçince gizlenir; panel kapanınca da masaüstünde kalsın
+        self.setAttribute(Qt.WA_MacAlwaysShowToolWindow)
         self.setAttribute(Qt.WA_ShowWithoutActivating)
         self.setAttribute(Qt.WA_DeleteOnClose)
         self.setFixedWidth(360)

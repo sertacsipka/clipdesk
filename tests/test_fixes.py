@@ -23,7 +23,6 @@ def ctl(qapp, tmp_path, monkeypatch):
     for timer in (c._maint, c._reminders, getattr(c.watcher, "_timer", None)):
         if timer is not None:
             timer.stop()
-    c.watcher.captured.disconnect()
     c.toaster.close()
     qapp.processEvents()
 
@@ -52,13 +51,7 @@ def test_archive_and_restore(ctl):
     assert not ctl.storage.get_note(nid).archived
 
 
-def test_shutdown_clears_history_and_is_idempotent(ctl):
-    ctl.settings.clear_history_on_exit = True
-    keep = ctl.storage.add_clip(ClipContent(text="sabit"))
-    ctl.storage.set_pinned(keep, True)
-    ctl.storage.add_clip(ClipContent(text="silinecek"))
-    ctl.end_session_cleanup()                  # kapanış iptal edilirse uygulama çalışmaya devam edebilmeli
-    assert [c.content.text for c in ctl.storage.list_clips()] == ["sabit"]
+def test_shutdown_is_idempotent(ctl):
     ctl.shutdown()
     ctl.shutdown()                             # ikinci çağrı hata vermemeli
     assert ctl._shut_down

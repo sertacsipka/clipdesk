@@ -1,21 +1,10 @@
 """Bağlantı arıtma, hazır metin aktarımı, hassas pano temizleme, görsel yazısı, sürüm denetimi."""
 import json
-import time
 
 import pytest
 
 from clipdesk import actions, updates
-from clipdesk.models import ClipContent, Snippet
-
-
-def test_clean_url():
-    c = actions.clean_url
-    assert c("https://example.org/a?utm_source=x&id=5&fbclid=abc#top") == "https://example.org/a?id=5#top"
-    assert c("https://youtu.be/xyz?si=AAA&t=10") == "https://youtu.be/xyz?t=10"
-    assert c("https://example.org/a?si=keep") is None          # yalnızca YouTube'da "si" izleme parametresidir
-    assert c("https://example.org/a?id=5") is None
-    assert c("iki kelime https://x.org/?utm_a=1") is None       # yalnızca tek başına bağlantı
-    assert c("javascript:alert(1)?utm_x=1") is None
+from clipdesk.models import Snippet
 
 
 def test_snippets_json_roundtrip_and_validation():
@@ -51,7 +40,6 @@ def ctl(qapp, tmp_path, monkeypatch):
     for t in (c._maint, c._reminders, c._update_timer, getattr(c.watcher, "_timer", None)):
         if t is not None:
             t.stop()
-    c.watcher.captured.disconnect()
     c.toaster.close()
     qapp.processEvents()
 
@@ -62,39 +50,3 @@ def wait(qapp, ms):
     t.start()
     while t.elapsed() < ms:
         qapp.processEvents()
-
-
-def test_capture_cleans_tracking_url(ctl):
-    ctl._on_capture(ClipContent(text="https://example.org/p?utm_campaign=x&id=7"), b"", "Safari")
-    assert ctl.storage.list_clips()[0].content.text == "https://example.org/p?id=7"
-    assert any("izleme" in m for m in ctl.toasts)
-    ctl.settings.clean_tracking_urls = False
-    ctl._on_capture(ClipContent(text="https://example.org/q?utm_campaign=y"), b"", "Safari")
-    assert ctl.storage.list_clips()[0].content.text.endswith("utm_campaign=y")
-
-
-def test_sensitive_clipboard_is_cleared(ctl, qapp, monkeypatch):
-    from PySide6.QtCore import QMimeData
-    from PySide6.QtGui import QGuiApplication
-    m = QMimeData()
-    m.setText("4111 1111 1111 1111")
-    QGuiApplication.clipboard().setMimeData(m)
-    ctl.settings.clear_sensitive_seconds = 1
-    monkeypatch.setattr(ctl.watcher, "serial", lambda: 1)
-    ctl._schedule_sensitive_clear()
-    wait(qapp, 1300)
-    assert not QGuiApplication.clipboard().text()
-    assert any("silindi" in m for m in ctl.toasts)
-
-
-def test_image_text_is_indexed(ctl, qapp, monkeypatch):
-    monkeypatch.setattr(type(ctl.platform), "supports_ocr", True, raising=False)
-    monkeypatch.setattr(ctl.platform, "ocr_image", lambda path: "fatura numarası 4417")
-    name = ctl.storage.save_image(b"\x89PNG sahte")
-    ctl.storage.add_clip(ClipContent(kind="image", image_path=name, text="Görsel"), digest="img1")
-    ctl._index_next_image()
-    deadline = time.time() + 5
-    while time.time() < deadline and not ctl.storage.list_clips("4417"):
-        wait(qapp, 50)
-    assert len(ctl.storage.list_clips("fatura")) == 1
-    assert not list((ctl.storage.image_dir.parent / "tmp").glob("*.png"))   # geçici kopya silindi

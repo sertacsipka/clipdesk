@@ -14,7 +14,7 @@ from .widgets import Card, SpellHighlighter, hbox, label, vbox
 
 
 class ToolsPage(QWidget):
-    title = "Araçlar"
+    title = "Yazım Aracı"
     hint = "Metni dönüştür, yazımını denetle, çevir ya da ekrandan oku"
 
     def __init__(self, ctl, parent=None):
@@ -22,10 +22,11 @@ class ToolsPage(QWidget):
         self.ctl = ctl
         p = theme.current()
         self.input = QPlainTextEdit()
-        self.input.setPlaceholderText("Metni buraya yaz ya da “Panodan al” ile getir…")
+        self.input.setPlaceholderText("Metni buraya yaz ya da son kopyaladığını “Al” ile getir…")
         self.highlighter = SpellHighlighter(self.input.document())
         self.input.textChanged.connect(self._refresh_issues)
-        btn_from_cb = QPushButton(icons.icon("paste", p.text), "  Panodan al")
+        btn_from_cb = QPushButton(icons.icon("paste", p.text), "  Al")
+        btn_from_cb.setToolTip("Son kopyaladığın metni buraya al")
         btn_from_cb.clicked.connect(lambda: self.set_text(self.ctl.clipboard_text()))
         btn_ocr = QPushButton(icons.icon("scan", p.text), "")
         btn_ocr.setToolTip("Ekrandan metin oku")
@@ -180,7 +181,7 @@ class ToolsPage(QWidget):
         t = self.input.toPlainText()
         if t:
             self.ctl.copy_content(ClipContent(kind=KIND_TEXT, text=t))
-            self.ctl.toast("Panoya kopyalandı")
+            self.ctl.toast("Kopyalandı")
 
     def paste(self):
         t = self.input.toPlainText()

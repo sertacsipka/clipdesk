@@ -36,21 +36,6 @@ def test_app_matching_is_partial_and_case_insensitive():
 
 
 # ------------------------------------------------------------------ veri katmanı
-def test_kind_filter(tmp_path):
-    st = Storage(tmp_path / "d.db", tmp_path / "img")
-    st.add_clip(ClipContent(kind="text", text="a"))
-    st.add_clip(ClipContent(kind="html", text="b", html="<b>b</b>"))
-    st.add_clip(ClipContent(kind="files", files=["/x"], text="/x"))
-    pid = st.add_clip(ClipContent(kind="text", text="c"))
-    st.set_pinned(pid, True)
-    assert len(st.list_clips(kind="text")) == 3
-    assert len(st.list_clips(kind="files")) == 1
-    assert [c.content.text for c in st.list_clips(kind="pinned")] == ["c"]
-    with pytest.raises(KeyError):
-        st.list_clips(kind="1=1; DROP TABLE clips")
-    st.close()
-
-
 def test_schema_upgrade_from_v1(tmp_path):
     db = tmp_path / "old.db"
     con = sqlite3.connect(db)
@@ -97,7 +82,7 @@ def filled(tmp_path, monkeypatch):
     monkeypatch.setenv("CLIPDESK_DATA_DIR", str(tmp_path / "data"))
     from clipdesk import paths
     st = Storage(paths.db_path(), paths.images_dir())
-    st.add_clip(ClipContent(text="yedeklenecek metin"))
+    st.set_slot(1, ClipContent(text="yedeklenecek metin"))
     name = st.save_image(b"\x89PNGsahte")
     st.set_slot(2, ClipContent(kind="image", image_path=name, text="Görsel"))
     st.save_note(Note(id=None, title="Not başlığı", body="gizli not"))
@@ -114,11 +99,11 @@ def test_backup_roundtrip(filled):
     raw = target.read_bytes()
     assert raw.startswith(backup.MAGIC)
     assert b"yedeklenecek" not in raw and b"gizli not" not in raw    # şifreli
-    st.delete_clip(st.list_clips()[0].id)
+    st.clear_slot(1)
     st.close()
     backup.restore_backup(target, "çok-gizli-parola", paths.data_dir())
     st2 = Storage(paths.db_path(), paths.images_dir())
-    assert st2.list_clips()[0].content.text == "yedeklenecek metin"
+    assert st2.get_slot(1).content.text == "yedeklenecek metin"
     assert st2.list_notes()[0].body == "gizli not"
     assert st2.image_file(st2.get_slot(2).content.image_path)
     st2.close()
@@ -203,19 +188,8 @@ def ctl(qapp, tmp_path, monkeypatch):
     for t in (c._maint, c._reminders, getattr(c.watcher, "_timer", None)):
         if t is not None:
             t.stop()
-    c.watcher.captured.disconnect()
     c.toaster.close()
     qapp.processEvents()
-
-
-def test_paste_queue(ctl):
-    ctl.paste_next()
-    assert "boş" in ctl.toasts[-1]
-    ctl.start_paste_queue([ClipContent(text="bir"), ClipContent(text="iki"), ClipContent(text="")])
-    ctl.paste_next()
-    ctl.paste_next()
-    assert [p[0] for p in ctl.pasted] == ["bir", "iki"]
-    assert "bitti" in ctl.toasts[-1]
 
 
 def test_paste_plain_hotkey(ctl, monkeypatch):
@@ -223,22 +197,6 @@ def test_paste_plain_hotkey(ctl, monkeypatch):
     ctl.paste_plain_clipboard()
     text, kw = ctl.pasted[-1]
     assert text == "biçimli metin" and kw.get("plain") is True and kw.get("refocus") is False
-
-
-def test_history_excluded_app_is_not_recorded(ctl, monkeypatch):
-    from PySide6.QtCore import QMimeData
-    monkeypatch.setattr(ctl.platform, "frontmost_app_name", lambda: "1Password 8")
-    mime = QMimeData()
-    mime.setText("parola-gibi-bir-sey")
-    monkeypatch.setattr(ctl.watcher.cb, "mimeData", lambda *a: mime)
-    ctl.watcher._suppress_until = 0
-    captured = []
-    ctl.watcher.captured.connect(lambda *a: captured.append(a))
-    ctl.watcher._on_changed()
-    assert captured == []
-    monkeypatch.setattr(ctl.platform, "frontmost_app_name", lambda: "Notes")
-    ctl.watcher._on_changed()
-    assert len(captured) == 1
 
 
 def test_repeating_reminder_reschedules(ctl, monkeypatch):

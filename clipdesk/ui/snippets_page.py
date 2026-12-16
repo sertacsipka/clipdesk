@@ -65,7 +65,7 @@ class SnippetsPage(QWidget):
         self.ed_text.edited.connect(self._edited)
         self.btn_from_clip = QPushButton(icons.icon("copy", p.text), "")
         self.btn_from_clip.setToolTip("Word, Outlook, Excel ya da tarayıcıdan kopyaladığın içeriği biçimi, tabloları, "
-                                      "bağlantıları ve görselleriyle birlikte olduğu gibi al (Panodan biçimli al)")
+                                      "bağlantıları ve görselleriyle birlikte olduğu gibi al (Kopyaladığını biçimli al)")
         self.btn_from_clip.clicked.connect(self.take_from_clipboard)
         self.raw_note = label("", "Faint", wrap=True)
         self.btn_save = QPushButton(icons.icon("check", "#FFFFFF"), "  Kaydet")
@@ -200,15 +200,20 @@ class SnippetsPage(QWidget):
         self._update_raw_note()
 
     def take_from_clipboard(self):
+        if self.ctl._clipboard_is_concealed():
+            self.ctl._concealed_toast()
+            return
         c = self.ctl.current_clipboard_content()
         if c is None or c.kind not in ("text", "html"):
-            self.ctl.toast("Panoda metin ya da biçimli içerik yok", "warn")
+            self.ctl.toast("Sistem panosunda metin ya da biçimli içerik yok", "warn")
+            return
+        if not self.ctl.confirm_sensitive_save(c, self):
             return
         self.btn_mode.setChecked(True)
         self._take_content(c)
         if not self.ed_title.text().strip():
             self.ed_title.setText(c.text.strip().split("\n", 1)[0][:40])
-        self.ctl.toast("Panodaki içerik biçimiyle alındı; kaydetmeyi unutma")
+        self.ctl.toast("Kopyaladığın içerik biçimiyle alındı; kaydetmeyi unutma")
 
     def _edited(self):
         if self._raw is not None:

@@ -1,11 +1,11 @@
 # ClipDesk 2
 
-macOS ve Windows için pano yöneticisi, yapışkan not ve Türkçe yazım yardımcısı.
+macOS ve Windows için kalıcı panolar, hazır metinler, not tahtası ve Türkçe yazım yardımcısı.
 Eski ClipDesk'in (yalnızca Windows) özellikleri baştan, güvenlik önceliğiyle yeniden yazıldı.
 
 ![ClipDesk ekran görüntüleri](docs/ekran-goruntuleri.png)
 
-**Gizlilik:** Tüm veriler bilgisayarında kalır. Reklam, takip, analitik ya da otomatik güncelleme yoktur.
+**Gizlilik:** Kopyaladıkların izlenmez ve kaydedilmez. Kaydettiklerin yalnız bilgisayarında, şifreli kalır. Reklam, takip, analitik yoktur; güncelleme yalnız sen tepsiden tıklayıp onaylayınca indirilir.
 Klavye dinleme ve Google Çeviri kapalı gelir. Ayrıntılar: [SECURITY.md](SECURITY.md).
 
 ## İndirme
@@ -22,27 +22,23 @@ Dosyanın bu depoda, bu iş akışıyla derlendiğini doğrulamak için:
 
 | | |
 |---|---|
-| **Pano geçmişi** | Metin, biçimli metin, görsel ve dosya listeleri. Arama, türe göre süzme, sabitleme, düz metin yapıştırma, görseldeki metni okuma. Çoklu seçimle **sırayla yapıştırma** ya da birleştirip kopyalama. |
-| **Yuvalar (1–9)** | Seçili metni, görseli ya da dosyaları kısayolla yuvaya kaydet, istediğin yerde kısayolla yapıştır. Biçim (Word/Outlook, Excel tabloları) birebir korunur; tek tıkla düz yapıştırma. ★ ile sabitle, dönüşümleri ↩ ile geri al. Yapıştırdıktan sonra pano eski haline döner. |
+| **Kopyalananlar kaydedilmez** | ClipDesk panoyu izlemez; kopyaladığın hiçbir şey (kullanıcı adı, parola…) kendiliğinden saklanmaz. Yalnız senin bilerek bir panoya ya da hazır metne kaydettiklerin tutulur. Parola yöneticisinden kopyalanan içerik hiç kaydedilmez; kart numarası, gizli anahtar gibi içerik için önce onay istenir. |
+| **Panolar** | İstediğin kadar kalıcı pano (en çok 99). Seçili metni, görseli ya da dosyaları kısayolla panoya kaydet, istediğin yerde kısayolla yapıştır; kısayol rakamını (1–9) dilediğin dokuz panoya ver. Biçim (Word/Outlook, Excel tabloları) birebir korunur; tek tıkla düz yapıştırma. ★ ile sabitle, dönüşümleri ↩ ile geri al. Yapıştırdıktan sonra sistem panosu eski haline döner. |
 | **Hazır metinler** | Başlığa tek tıkla, odağı çalmadan yapıştırma. Biçimli düzenleyici (kalın, renk, punto, bağlantı, tablo) ya da Word/Outlook/Excel'den **olduğu gibi alma**; e-posta uyumlu satır içi biçim, gömülü görseller. Sürükle-bırak sıralama; `{tarih}`, `{saat}`, `{gün}`, `{yıl}`, `{pano}` yer tutucuları; yapıştırırken sorulan `{?Ad}` alanları; `/imza` gibi kısaltmalar. |
-| **Not panosu (Kanban)** | Yapılacaklar · Devam Edenler · Acil · Tamamlandı ve istediğin kadar sütun; renk ve çalışmada sınırı, sürükle-bırak kartlar. 8 renk, öncelik, kategori, #etiket ve canlı süzgeçler. |
-| **Masaüstü notları** | Her kart tek tıkla çerçevesiz, sürüklenebilir, her zaman üstte tutulabilen, tek satıra katlanabilen nota dönüşür; panoyla anlık eşitlenir. Basamakla, sağ kenara diz, panoya topla. |
+| **Not tahtası (Kanban)** | Yapılacaklar · Devam Edenler · Acil · Tamamlandı ve istediğin kadar sütun; renk ve çalışmada sınırı, sürükle-bırak kartlar. 8 renk, öncelik, kategori, #etiket ve canlı süzgeçler. |
+| **Masaüstü notları** | Her kart tek tıkla çerçevesiz, sürüklenebilir, her zaman üstte tutulabilen, tek satıra katlanabilen nota dönüşür; tahtayla anlık eşitlenir. Basamakla, sağ kenara diz, tahtaya topla. |
 | **Alarm** | +15 dk, +1 saat, Yarın 09:00 ya da tarih/saat; tekrarlayan alarmlar. Zamanı gelince ses, sistem bildirimi ve uyarı kartı: 5 dk / 15 dk / 1 saat / özel erteleme, notu aç, tamamlandı. |
 | **Baloncuklar** | Panel küçülünce masaüstünde yüzen baloncuk; Notlar için alarm sayaçlı ayrı baloncuk. ✕ ile sistem tepsisine iner. Başlıktaki 📌 ile “her zaman üstte”; Windows'ta sistem/izin pencereleri açılınca geri çekilir. |
-| **Seçili metin işlemleri** | Seçimi düzelt, çevir, BÜYÜK/küçük/Başlık Düzeni, boşluk temizle, yuvaya/nota kaydet. |
-| **Ekran görüntüsü ve metin okuma** | Bütün ekranlarda kırp; panoya kopyala, ilk boş yuvaya, masaüstüne PNG ya da içindeki yazıyı oku (Türkçe öncelikli, cihaz üzerinde: macOS Vision, Windows OCR). Fare tekerine çift tıkla hızlı menü. |
+| **Seçili metin işlemleri** | Seçimi düzelt, çevir, BÜYÜK/küçük/Başlık Düzeni, boşluk temizle, üç renkli yazım denetimi, panoya/nota kaydet. |
+| **Ekran görüntüsü ve metin okuma** | Bütün ekranlarda kırp; kopyala, ilk boş panoya, masaüstüne PNG ya da içindeki yazıyı oku (Türkçe öncelikli, cihaz üzerinde: macOS Vision, Windows OCR). Fare tekerine çift tıkla hızlı menü. |
 | **Türkçe yazım** | İşletim sisteminin Türkçe sözlüğü (macOS NSSpellChecker, Windows yazım denetleyicisi) + kurallar: sık yanlışlar (herkez → herkes, şuan → şu an), soru eki “mi”, noktalama boşlukları. Kural hataları kırmızı, sözlükte olmayanlar turuncu alt çizgiyle. |
 | **Canlı yazım** *(isteğe bağlı)* | Yazarken yanlışı düzeltir, kısaltmaları açar; yazım (kırmızı), TDK (turuncu) ya da noktalama (mavi) hatasında imlecin yanında öneri kartı — `Ctrl+Space` ile yerinde düzelt. Kapalı gelir, açık rıza ister. |
 | **Seçim balonu** | Bir uygulamada metni seçince imlecin altında küçük düğme; üç renkli denetim ve “Tümünü düzelt ve yapıştır”. |
 | **Çeviri** | macOS 26+: Apple'ın cihaz içi çevirisi, metin internete çıkmaz. Windows ya da istenirse: Google Çeviri (kapalı gelir, açık rıza ister). |
 | **Şifreli yedek** | Tüm veriler tek dosyaya, senin parolanla AES-256-GCM şifreli; geri yükleme. |
-| **Kayıt dışı uygulamalar** | Belirlediğin uygulamalardan (parola yöneticileri vb.) kopyalananlar geçmişe hiç yazılmaz. |
-| **Diskte şifreleme** | Geçmiş, yuvalar, hazır metinler, notlar ve görseller AES-256-GCM ile şifreli; anahtar Mac Anahtar Zinciri'nde / Windows DPAPI'de. |
-| **Bağlantı arıtma** | Kopyalanan bağlantılardan `utm_*`, `fbclid`, `gclid` gibi izleme ekleri çıkarılır. |
-| **Hassas pano temizleme** | İstenirse parola/kart/IBAN gibi hassas içerik birkaç saniye sonra panodan silinir. |
-| **Görsellerde arama** | Geçmişteki görsellerin yazısı arka planda, cihaz üzerinde okunur ve aranabilir. |
+| **Diskte şifreleme** | Panolar, hazır metinler, notlar ve görseller AES-256-GCM ile şifreli; anahtar Mac Anahtar Zinciri'nde / Windows DPAPI'de. |
 | **Hazır metin aktarımı** | JSON olarak dışa/içe aktarma. |
-| **Sürüm denetimi** *(isteğe bağlı)* | Yeni sürüm çıkınca haber verir; kendiliğinden indirmez. |
+| **Güncelleme** | Tepsi menüsünde “Güncellemeleri denetle”; yeni sürüm varsa “ClipDesk X sürümünü yükle”ye tıkla — dosya GitHub sürüm sayfasından indirilip SHA256 ile doğrulanır, kurulum açılır. İstersen günlük otomatik denetim (kapalı gelir). |
 | **Açık / koyu tema** | Sistem temasını izler. |
 
 ## Varsayılan kısayollar
@@ -51,15 +47,14 @@ Dosyanın bu depoda, bu iş akışıyla derlendiğini doğrulamak için:
 |---|---|---|
 | Paneli aç | ⌃⌘V | Ctrl+Shift+V |
 | Düz metin olarak yapıştır | ⌃⇧⌘V | Ctrl+Alt+Shift+V |
-| Sıradakini yapıştır | ⌃⌘B | Ctrl+Alt+Shift+B |
 | Seçili metin işlemleri | ⇧⌘Space | Ctrl+Shift+Space |
 | Ekrandan metin oku | ⌥⇧⌘O | Ctrl+Alt+Shift+O |
 | Ekran görüntüsü al | ⌥⇧⌘S | Ctrl+Alt+Shift+S |
 | Yeni not | ⌥⇧⌘N | Ctrl+Alt+Shift+N |
-| Yuvadan yapıştır | ⌃⌥1…9 | Alt+1…9 |
-| Seçimi yuvaya kaydet | ⌃⌥⇧1…9 | Alt+Shift+1…9 |
+| Panodan yapıştır | ⌃⌥1…9 | Alt+1…9 |
+| Seçimi panoya kaydet | ⌃⌥⇧1…9 | Alt+Shift+1…9 |
 
-Hepsi **Ayarlar > Kısayollar**'dan değiştirilebilir. Yuvaya kaydetme için `Ctrl+Shift+1…9` de seçilebilir; ancak Excel'in sayı biçimi kısayollarıyla (`Ctrl+Shift+1` sayı, `Ctrl+Shift+4` para birimi…) çakıştığı için varsayılan değildir. Öneri kartı açıkken `Ctrl+Space` (macOS'ta ⌃Space) kelimeyi düzeltir.
+Hepsi **Ayarlar > Kısayollar**'dan değiştirilebilir. Panoya kaydetme için `Ctrl+Shift+1…9` de seçilebilir; ancak Excel'in sayı biçimi kısayollarıyla (`Ctrl+Shift+1` sayı, `Ctrl+Shift+4` para birimi…) çakıştığı için varsayılan değildir. Öneri kartı açıkken `Ctrl+Space` (macOS'ta ⌃Space) kelimeyi düzeltir.
 
 ## Geliştirme
 

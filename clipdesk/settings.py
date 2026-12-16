@@ -24,7 +24,6 @@ def default_hotkeys() -> Dict[str, str]:
     keys = {
         "panel": "Meta+Ctrl+V" if IS_MAC else "Ctrl+Shift+V",
         "paste_plain": "Meta+Ctrl+Shift+V" if IS_MAC else "Ctrl+Alt+Shift+V",
-        "paste_next": "Meta+Ctrl+B" if IS_MAC else "Ctrl+Alt+Shift+B",
         "selection_actions": "Ctrl+Shift+Space",
         "ocr": "Ctrl+Alt+Shift+O",
         "screenshot": "Ctrl+Alt+Shift+S",
@@ -47,12 +46,6 @@ DEFAULT_EXCLUDED_APPS = [
     "WindowsTerminal", "cmd", "powershell", "pwsh", "mstsc",
 ]
 
-DEFAULT_HISTORY_EXCLUDED = [
-    # Bu uygulamalardan kopyalananlar geçmişe hiç yazılmaz (ad içinde geçmesi yeter).
-    "1Password", "Bitwarden", "KeePass", "LastPass", "Dashlane", "Keychain", "Anahtar Zinciri",
-    "Enpass", "Proton Pass",
-]
-
 SETTINGS_VERSION = 2
 
 BROWSERS = ["chrome", "msedge", "firefox", "brave", "opera", "vivaldi", "arc", "iexplore", "Safari", "Google Chrome",
@@ -69,24 +62,15 @@ LANGUAGES = {
 class Settings:
     settings_version: int = SETTINGS_VERSION
     theme: str = "system"                      # system | light | dark
-    history_enabled: bool = True
-    history_max_items: int = 500
-    history_retention_days: int = 30           # 0 = süresiz
-    skip_sensitive: bool = True
-    clear_history_on_exit: bool = False
     max_image_mb: int = 8
     restore_clipboard_after_paste: bool = True
     keep_panel_open_after_paste: bool = sys.platform == "win32"   # tek tıkla yapıştırınca panel açık kalsın
     snippet_single_click_paste: bool = True    # hazır metin başlığına tek tık = yapıştır (düzenleme ayrı düğmeyle)
-    clean_tracking_urls: bool = True           # kopyalanan bağlantılardan utm_*, fbclid… çıkar
-    clear_sensitive_seconds: int = 0           # hassas içerik panodan N sn sonra silinsin (0 = kapalı)
-    ocr_index_images: bool = True              # görsellerdeki yazıyı (cihaz üzerinde) aramaya kat
     update_check_enabled: bool = False         # GitHub'da yeni sürüm denetimi (ağ; açık rıza)
     last_update_check: int = 0
     translate_enabled: bool = False            # Google Çeviri: açık rıza olmadan hiçbir metin dışarı gitmez
     translate_target: str = "en"
     translate_engine: str = "local"            # local (macOS cihaz içi) | google
-    history_excluded_apps: List[str] = field(default_factory=lambda: list(DEFAULT_HISTORY_EXCLUDED))
     live_typing_enabled: bool = False          # klavye izleme yalnızca açık rıza ile
     autocorrect_enabled: bool = True
     snippet_expansion_enabled: bool = True
@@ -110,11 +94,8 @@ class Settings:
 
     # ---- doğrulama ----
     _RANGES = {
-        "history_max_items": (50, 5000),
         "settings_version": (0, 1000),
-        "history_retention_days": (0, 3650),
         "max_image_mb": (1, 50),
-        "clear_sensitive_seconds": (0, 600),
         "last_update_check": (0, 4_000_000_000),
         "panel_w": (0, 10000), "panel_h": (0, 10000),
         "bubble_x": (-100000, 100000), "bubble_y": (-100000, 100000),

@@ -5,7 +5,7 @@ import sys
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QKeySequence
-from PySide6.QtWidgets import (QComboBox, QKeySequenceEdit, QMessageBox, QPlainTextEdit, QPushButton, QScrollArea,
+from PySide6.QtWidgets import (QComboBox, QKeySequenceEdit, QPlainTextEdit, QPushButton, QScrollArea,
                                QSpinBox, QWidget)
 
 from .. import __version__
@@ -15,13 +15,12 @@ from . import icons, theme
 from .widgets import Card, IconLabel, Toggle, hbox, label, vbox
 
 MAIN_HOTKEYS = [
-    ("panel", "Paneli aç", "Geçmiş, yuvalar ve notların olduğu bu pencere"),
-    ("selection_actions", "Seçili metin işlemleri", "Seçili metni düzelt, çevir, dönüştür ya da yuvaya kaydet"),
-    ("ocr", "Ekrandan metin oku", "Ekranın bir bölümünü seç; içindeki yazı panoya gelir"),
-    ("screenshot", "Ekran görüntüsü al", "Kırp; panoya, ilk boş yuvaya, masaüstüne PNG ya da metin olarak al"),
+    ("panel", "Paneli aç", "Panolar, hazır metinler ve notların olduğu bu pencere"),
+    ("selection_actions", "Seçili metin işlemleri", "Seçili metni düzelt, çevir, dönüştür ya da bir panoya kaydet"),
+    ("ocr", "Ekrandan metin oku", "Ekranın bir bölümünü seç; içindeki yazı kopyalanır"),
+    ("screenshot", "Ekran görüntüsü al", "Kırp; kopyala, ilk boş panoya, masaüstüne PNG ya da metin olarak al"),
     ("new_note", "Yeni not", "Masaüstünde yeni bir yapışkan not açar"),
-    ("paste_plain", "Düz metin olarak yapıştır", "Panodakini biçimsiz, yalnızca metin olarak yapıştırır"),
-    ("paste_next", "Sıradakini yapıştır", "Geçmişte seçip “Sırayla yapıştır” dediğin öğeleri tek tek yapıştırır"),
+    ("paste_plain", "Düz metin olarak yapıştır", "Son kopyaladığını biçimsiz, yalnızca metin olarak yapıştırır"),
 ]
 SLOT_MODIFIERS_MAC = ["Meta+Alt", "Meta+Shift", "Ctrl+Meta", "Ctrl+Alt"]
 SLOT_MODIFIERS_WIN = ["Alt", "Alt+Shift", "Ctrl+Shift", "Ctrl+Alt+Shift"]
@@ -53,56 +52,16 @@ class SettingsPage(QWidget):
         lay.addWidget(self._section("palette", "Görünüm", [
             self._row("Tema", "Açık, koyu ya da sistem ayarına göre", self.theme)]))
 
-        # ---------------------------------------------------------- geçmiş
-        self.t_history = Toggle(s.history_enabled)
-        self.t_history.toggled.connect(lambda v: self._set("history_enabled", v))
-        self.sp_max = self._spin(50, 5000, s.history_max_items, 50, "history_max_items", " kayıt")
-        self.sp_days = self._spin(0, 3650, s.history_retention_days, 1, "history_retention_days", " gün")
-        self.sp_days.setSpecialValueText("Süresiz")
-        self.t_sensitive = Toggle(s.skip_sensitive)
-        self.t_sensitive.toggled.connect(lambda v: self._set("skip_sensitive", v))
-        self.t_clear_exit = Toggle(s.clear_history_on_exit)
-        self.t_clear_exit.toggled.connect(lambda v: self._set("clear_history_on_exit", v))
+        # ---------------------------------------------------------- yapıştırma
         self.t_restore = Toggle(s.restore_clipboard_after_paste)
         self.t_restore.toggled.connect(lambda v: self._set("restore_clipboard_after_paste", v))
         self.sp_img = self._spin(1, 50, s.max_image_mb, 1, "max_image_mb", " MB")
-        self.t_clean = Toggle(s.clean_tracking_urls)
-        self.t_clean.toggled.connect(lambda v: self._set("clean_tracking_urls", v))
-        self.sp_clear = self._spin(0, 600, s.clear_sensitive_seconds, 15, "clear_sensitive_seconds", " sn")
-        self.sp_clear.setSpecialValueText("Kapalı")
-        self.t_ocr_index = Toggle(s.ocr_index_images)
-        self.t_ocr_index.setEnabled(ctl.platform.supports_ocr)
-        self.t_ocr_index.toggled.connect(lambda v: self._set("ocr_index_images", v))
-        btn_clear = QPushButton(icons.icon("trash", p.danger), "  Geçmişi temizle")
-        btn_clear.setObjectName("Danger")
-        btn_clear.clicked.connect(self._clear_history)
-        self.hist_excluded = QPlainTextEdit("\n".join(s.history_excluded_apps))
-        self.hist_excluded.setFixedHeight(90)
-        btn_hist_ex = QPushButton("Listeyi kaydet")
-        btn_hist_ex.clicked.connect(self._save_hist_excluded)
-        lay.addWidget(self._section("history", "Pano geçmişi", [
-            self._row("Geçmişi kaydet", "Kapalıyken kopyaladıkların hiç kaydedilmez", self.t_history),
-            self._row("En fazla", "Sabitlenenler bu sayıya dahil değildir", self.sp_max),
-            self._row("Saklama süresi", "Bu süreden eski kayıtlar kendiliğinden silinir", self.sp_days),
-            self._row("Hassas içeriği kaydetme",
-                      "Parola yöneticilerinden kopyalananlar her zaman atlanır. Bu ayar ayrıca kart numarası, IBAN, "
-                      "T.C. kimlik no ve erişim anahtarı içerenleri de atlar.", self.t_sensitive),
-            self._row("Çıkışta geçmişi temizle", "Sabitlenenler ve yuvalar korunur", self.t_clear_exit),
-            self._row("Yapıştırdıktan sonra panoyu geri yükle", "Yuva ya da geçmişten yapıştırınca önceki pano içeriği geri gelir",
-                      self.t_restore),
-            self._row("En büyük görsel", "Bundan büyük görseller geçmişe alınmaz", self.sp_img),
-            self._row("Bağlantılardan izleme parametrelerini temizle",
-                      "Kopyaladığın bağlantıdaki utm_*, fbclid, gclid gibi takip ekleri çıkarılır; bağlantı aynı yere gider.",
-                      self.t_clean),
-            self._row("Hassas içeriği panodan sil",
-                      "Parola yöneticisinden ya da kart/IBAN gibi hassas bir içerik kopyalanınca, bu süre sonunda pano "
-                      "boşaltılır (bu arada başka bir şey kopyalarsan dokunulmaz).", self.sp_clear),
-            self._row("Görsellerdeki yazıyı aramaya kat",
-                      "Geçmişteki görsellerin yazısı arka planda, cihaz üzerinde okunur ve aranabilir olur.",
-                      self.t_ocr_index),
-            label("Bu uygulamalardan kopyalananlar geçmişe hiç yazılmaz (her satıra bir ad; adın içinde geçmesi yeter):",
-                  "Muted", wrap=True),
-            self.hist_excluded, hbox(btn_hist_ex, None, btn_clear, spacing=8)]))
+        lay.addWidget(self._section("slots", "Panolar ve yapıştırma", [
+            label("ClipDesk kopyaladıklarını izlemez ve kaydetmez. Panoya yalnız sen bir panoya kaydet, yapıştır ya da "
+                  "seçili metin işlemi dediğinde bakılır.", "Muted", wrap=True),
+            self._row("Yapıştırdıktan sonra panoyu geri yükle",
+                      "Bir panodan ya da hazır metinden yapıştırınca, panonda önceden ne varsa geri gelir", self.t_restore),
+            self._row("En büyük görsel", "Bundan büyük görseller panolara alınmaz", self.sp_img)]))
 
         # ---------------------------------------------------------- kısayollar
         self.hk_edits = {}
@@ -117,8 +76,8 @@ class SettingsPage(QWidget):
         mods = SLOT_MODIFIERS_MAC if IS_MAC else SLOT_MODIFIERS_WIN
         self.slot_paste_mod = self._mod_combo(mods, _mods_of(s.hotkeys.get("slot_paste_1", "")))
         self.slot_save_mod = self._mod_combo(mods, _mods_of(s.hotkeys.get("slot_save_1", "")))
-        rows.append(self._row("Yuvadan yapıştır", "Seçilen tuşlar + 1…9", self.slot_paste_mod))
-        rows.append(self._row("Seçili metni yuvaya kaydet", "Seçilen tuşlar + 1…9", self.slot_save_mod))
+        rows.append(self._row("Panodan yapıştır", "Seçilen tuşlar + panonun kısayol rakamı (1…9)", self.slot_paste_mod))
+        rows.append(self._row("Seçili metni panoya kaydet", "Seçilen tuşlar + panonun kısayol rakamı (1…9)", self.slot_save_mod))
         btn_apply = QPushButton(icons.icon("check", "#FFFFFF"), "  Kısayolları uygula")
         btn_apply.setObjectName("Primary")
         btn_apply.clicked.connect(self._apply_hotkeys)
@@ -237,7 +196,7 @@ class SettingsPage(QWidget):
                       "Windows'ta bir sistem ya da izin penceresi açılınca geçici olarak geri çekilir.", self.t_on_top),
             self._row("Küçültünce baloncuk", "Küçült düğmesi ve panel kısayolu paneli masaüstünde yüzen bir baloncuğa "
                       "çevirir; kapalıyken yalnız sistem tepsisinde kalır.", self.t_bubble),
-            self._row("Yapıştırınca panel açık kalsın", "Hazır metin, yuva ya da geçmişten tek tıkla yapıştırınca panel "
+            self._row("Yapıştırınca panel açık kalsın", "Hazır metin ya da panodan tek tıkla yapıştırınca panel "
                       "kapanmaz; Windows'ta panele tıklamak yazdığın uygulamanın odağını çalmaz.", self.t_keep_open),
             self._row("Hazır metinde tek tık yapıştırır", "Kapalıyken tıklamak metni düzenlemek için açar.",
                       self.t_single),
@@ -261,7 +220,7 @@ class SettingsPage(QWidget):
         btn_restore = QPushButton(icons.icon("archive", p.text), "  Yedekten geri yükle…")
         btn_restore.clicked.connect(lambda: self.ctl.restore_backup(self))
         lay.addWidget(self._section("shield", "Yedekleme", [
-            label("Geçmiş, yuvalar, hazır metinler, notlar ve ayarlar tek bir dosyaya, senin belirlediğin parolayla "
+            label("Panolar, hazır metinler, notlar ve ayarlar tek bir dosyaya, senin belirlediğin parolayla "
                   "AES-256 şifrelenerek kaydedilir. Parola saklanmaz; unutulursa yedek açılamaz.", "Muted", wrap=True),
             hbox(btn_backup, btn_restore, None, spacing=8)]))
 
@@ -358,11 +317,6 @@ class SettingsPage(QWidget):
         self._set("theme", self.theme.currentData())
         self.ctl.apply_theme()
 
-    def _clear_history(self):
-        if QMessageBox.question(self, "Geçmişi temizle",
-                                "Sabitlenmemiş tüm pano geçmişi kalıcı olarak silinsin mi?") == QMessageBox.Yes:
-            self.ctl.clear_history()
-
     def _apply_hotkeys(self):
         hk = dict(self.ctl.settings.hotkeys)
         for key, ed in self.hk_edits.items():
@@ -413,11 +367,6 @@ class SettingsPage(QWidget):
         if not on:
             self._set("translate_enabled", False)
         self.ctl.signals.settings_changed.emit()
-
-    def _save_hist_excluded(self):
-        names = [ln.strip() for ln in self.hist_excluded.toPlainText().splitlines() if ln.strip()]
-        self._set("history_excluded_apps", names[:200])
-        self.ctl.toast("Liste kaydedildi")
 
     def _updates_toggled(self, on: bool):
         if on and not self.ctl.ask_update_consent():

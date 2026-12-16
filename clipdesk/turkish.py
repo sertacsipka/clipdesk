@@ -261,3 +261,26 @@ def fix_text(text: str, include_questions: bool = False) -> str:
     for i in sorted(issues, key=lambda i: i.start, reverse=True):
         text = text[:i.start] + i.suggestion + text[i.end:]
     return text
+
+
+_DAT_UNITS = {1: "e", 2: "ye", 3: "e", 4: "e", 5: "e", 6: "ya", 7: "ye", 8: "e", 9: "a"}
+_DAT_TENS = {1: "a", 2: "ye", 3: "a", 4: "a", 5: "ye", 6: "a", 7: "e", 8: "e", 9: "a"}
+
+
+def dative(n: int) -> str:
+    """Sayının yönelme eki, kesme işaretiyle: 3 → "'e", 6 → "'ya", 10 → "'a", 100 → "'e"."""
+    n = abs(int(n))
+    if n == 0:
+        return "'a"                    # sıfıra
+    if n % 10:
+        return "'" + _DAT_UNITS[n % 10]
+    if n % 100:
+        return "'" + _DAT_TENS[(n // 10) % 10]
+    if n % 1000:
+        return "'e"                    # yüze
+    return "'e"                        # bine
+
+
+def pano_dat(n: int) -> str:
+    """'Pano 3'e', 'Pano 6'ya'."""
+    return f"Pano {n}{dative(n)}"

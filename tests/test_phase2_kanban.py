@@ -162,6 +162,6 @@ def test_turkish_search_folding(st):
     from clipdesk.models import ClipContent, Snippet
     from clipdesk.storage import fold
     assert fold("İŞ") == fold("iş") == fold("IŞ") and fold("Istanbul") == fold("istanbul")
-    st.add_clip(ClipContent(text="İSTANBUL Ofisi"))
+    st.set_slot(1, ClipContent(text="İSTANBUL Ofisi"))
     st.save_snippet(Snippet(id=None, title="İmza", text="x"))
-    assert st.list_clips(query="istanbul") and st.list_snippets(query="imza")
+    assert fold("istanbul") in fold(st.get_slot(1).content.text) and st.list_snippets(query="imza")

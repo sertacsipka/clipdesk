@@ -1,4 +1,4 @@
-"""Notlar: Kanban panosu (sütunlar, sürükle-bırak kartlar, filtreler) ve masaüstü notlarına çıkış."""
+"""Notlar: Kanban not tahtası (sütunlar, sürükle-bırak kartlar, filtreler) ve masaüstü notlarına çıkış."""
 from __future__ import annotations
 
 import time
@@ -258,7 +258,7 @@ class ColumnWidget(QFrame):
 
 class NotesPage(QWidget):
     title = "Notlar"
-    hint = "Kanban panosu · kartı sürükle · tıkla: masaüstüne çıkar · sağ tık: düzenle"
+    hint = "Not tahtası · kartı sürükle · tıkla: masaüstüne çıkar · sağ tık: düzenle"
 
     def __init__(self, ctl, parent=None):
         super().__init__(parent)
@@ -297,7 +297,7 @@ class NotesPage(QWidget):
         self.btn_col.setToolTip("Yeni sütun ekle")
         self.btn_col.clicked.connect(self.add_column)
         self.btn_windows = QPushButton(icons.icon("external", p.text), "")
-        self.btn_windows.setToolTip("Masaüstü notları: basamakla, sağ kenara diz, panoya topla")
+        self.btn_windows.setToolTip("Masaüstü notları: basamakla, sağ kenara diz, tahtaya topla")
         self.btn_windows.clicked.connect(self._windows_menu)
         self.btn_bubble = QPushButton(icons.icon("minus", p.text), "")
         self.btn_bubble.setToolTip("Notları küçült: alarm sayaçlı ayrı baloncuk (✕ ile yeşil Notlar tepsi simgesi)")
@@ -501,5 +501,5 @@ class NotesPage(QWidget):
         m = QMenu(self)
         m.addAction("Basamakla", self.ctl.cascade_notes)
         m.addAction("Sağ kenara diz", self.ctl.tile_notes_right)
-        m.addAction("Panoya topla (masaüstü notlarını kapat)", self.ctl.collect_notes)
+        m.addAction("Tahtaya topla (masaüstü notlarını kapat)", self.ctl.collect_notes)
         m.exec(self.btn_windows.mapToGlobal(self.btn_windows.rect().bottomLeft()))

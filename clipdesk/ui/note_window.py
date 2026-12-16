@@ -23,6 +23,8 @@ class NoteWindow(QWidget):
         self.ctl = ctl
         self.note = note
         self.setAttribute(Qt.WA_TranslucentBackground)
+        # macOS: araç pencereleri uygulama arka plana geçince gizlenir; panel kapanınca da masaüstünde kalsın
+        self.setAttribute(Qt.WA_MacAlwaysShowToolWindow)
         self.setAttribute(Qt.WA_DeleteOnClose)
         self.setMinimumSize(220, 180)
         self._drag = None
@@ -165,7 +167,7 @@ class NoteWindow(QWidget):
         self._save_timer.start()
 
     def save(self):
-        """Yalnız bu pencerenin sahip olduğu alanları yazar (sütun, öncelik vb. panoda değişebilir)."""
+        """Yalnız bu pencerenin sahip olduğu alanları yazar (sütun, öncelik vb. tahtada değişebilir)."""
         if self.deleted:
             return
         n = self.note
@@ -183,7 +185,7 @@ class NoteWindow(QWidget):
             self._saving = False
 
     def refresh_from_storage(self):
-        """Panoda yapılan değişiklikleri (renk, alarm, başlık…) açık pencereye yansıtır."""
+        """Tahtada yapılan değişiklikleri (renk, alarm, başlık…) açık pencereye yansıtır."""
         if self.deleted or getattr(self, "_saving", False):
             return
         fresh = self.ctl.storage.get_note(self.note.id)

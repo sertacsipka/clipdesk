@@ -1,14 +1,13 @@
 """Ana panel: kenar çubuğu + arama + sayfalar."""
 from __future__ import annotations
 
-from PySide6.QtCore import QEvent, QPoint, QSize, Qt, QTimer
+from PySide6.QtCore import QPoint, QSize, Qt, QTimer
 from PySide6.QtGui import QGuiApplication, QKeySequence, QShortcut
 from PySide6.QtWidgets import (QButtonGroup, QFrame, QLabel, QLineEdit, QPushButton, QSizePolicy, QStackedWidget,
                                QVBoxLayout, QWidget)
 
 from ..platform import hotkey_label
 from . import icons, theme
-from .history_page import HistoryPage
 from .notes_page import NotesPage
 from .settings_page import SettingsPage
 from .slots_page import SlotsPage
@@ -17,11 +16,10 @@ from .tools_page import ToolsPage
 from .widgets import add_shadow, hbox, label, vbox
 
 PAGES = [
-    ("history", "Geçmiş", HistoryPage),
-    ("slots", "Yuvalar", SlotsPage),
+    ("slots", "Panolar", SlotsPage),
     ("snippets", "Hazır metinler", SnippetsPage),
     ("notes", "Notlar", NotesPage),
-    ("tools", "Araçlar", ToolsPage),
+    ("tools", "Yazım Aracı", ToolsPage),
     ("settings", "Ayarlar", SettingsPage),
 ]
 
@@ -98,7 +96,6 @@ class Panel(QWidget):
         self.search.setPlaceholderText("Ara…")
         self.search.setClearButtonEnabled(True)
         self.search.textChanged.connect(self._search_changed)
-        self.search.installEventFilter(self)
         self.search_icon = QLabel(self.search)
         self.search_icon.setPixmap(icons.pixmap("search", p.faint, 17))
         self.search_icon.move(12, 11)
@@ -145,7 +142,7 @@ class Panel(QWidget):
         self.refresh_icons()
         self.update_pin()
         self.set_compact(self.ctl.settings.sidebar_compact)
-        self.show_page("history")
+        self.show_page("slots")
 
     def set_compact(self, on: bool, save: bool = False):
         """Dar kenar çubuğu: yalnız simgeler (adlar araç ipucunda)."""
@@ -176,7 +173,7 @@ class Panel(QWidget):
 
     def refresh_icons(self):
         p = theme.current()
-        names = {"history": "history", "slots": "slots", "snippets": "snippets", "notes": "notes",
+        names = {"slots": "slots", "snippets": "snippets", "notes": "notes",
                  "tools": "tools", "settings": "settings"}
         for key, b in self.nav_buttons.items():
             b.setIcon(icons.icon(names[key], p.accent if b.isChecked() else p.muted, 17))
@@ -188,13 +185,13 @@ class Panel(QWidget):
         self.nav_buttons[key].setChecked(True)
         self.page_title.setText(page.title)
         self.page_hint.setText(page.hint)
-        searchable = key in ("history", "snippets", "notes")
+        searchable = key in ("slots", "snippets", "notes")
         self.search.setVisible(searchable)
         if searchable:
             self.search.blockSignals(True)
             self.search.setText(getattr(page, "query", ""))
             self.search.blockSignals(False)
-            self.search.setPlaceholderText({"history": "Geçmişte ara…", "snippets": "Hazır metinlerde ara…",
+            self.search.setPlaceholderText({"slots": "Panolarda ara…", "snippets": "Hazır metinlerde ara…",
                                             "notes": "Notlarda ara…"}[key])
         if key == "settings":
             page.sync_from_settings()
@@ -204,7 +201,7 @@ class Panel(QWidget):
         for k, pg in self.pages.items():
             if pg is self.stack.currentWidget():
                 return k
-        return "history"
+        return "slots"
 
     def _search_changed(self, _):
         self.search_timer.start()
@@ -212,36 +209,10 @@ class Panel(QWidget):
     def _apply_search(self):
         self.stack.currentWidget().set_query(self.search.text())
 
-    def eventFilter(self, obj, ev):
-        if obj is self.search and ev.type() == QEvent.KeyPress and self.current_key() == "history":
-            hp: HistoryPage = self.pages["history"]
-            k = ev.key()
-            if k in (Qt.Key_Down, Qt.Key_Up):
-                hp.move_selection(1 if k == Qt.Key_Down else -1)
-                return True
-            if k in (Qt.Key_PageDown, Qt.Key_PageUp):
-                hp.move_selection(8 if k == Qt.Key_PageDown else -8)
-                return True
-            if k in (Qt.Key_Return, Qt.Key_Enter):
-                hp.paste_selected(plain=bool(ev.modifiers() & Qt.ShiftModifier))
-                return True
-        return super().eventFilter(obj, ev)
-
-    def keyPressEvent(self, e):
-        if self.current_key() == "history" and e.key() in (Qt.Key_Return, Qt.Key_Enter):
-            self.pages["history"].paste_selected(plain=bool(e.modifiers() & Qt.ShiftModifier))
-            return
-        super().keyPressEvent(e)
-
     def update_status(self):
         s = self.ctl.settings
         lines = []
-        if self.ctl.watcher and self.ctl.watcher.paused:
-            lines.append("⏸  Geçmiş duraklatıldı")
-        elif not s.history_enabled:
-            lines.append("○  Geçmiş kapalı")
-        else:
-            lines.append("●  Geçmiş kaydediliyor")
+        lines.append("🔒  Kopyalananlar kaydedilmez")
         lines.append("✎  Canlı yazım açık" if self.ctl.live_active else "✎  Canlı yazım kapalı")
         lines.append(f"Panel: {hotkey_label(s.hotkeys.get('panel', ''))}")
         self.status.setText("\n".join(lines))

@@ -139,7 +139,7 @@ class ResultDialog(QDialog):
     def _copy(self):
         from ..models import KIND_TEXT, ClipContent
         self.ctl.copy_content(ClipContent(kind=KIND_TEXT, text=self.edit.toPlainText()))
-        self.ctl.toast("Panoya kopyalandı")
+        self.ctl.toast("Kopyalandı")
 
     def _replace(self):
         from ..models import KIND_TEXT, ClipContent
@@ -165,27 +165,26 @@ class WelcomeDialog(QDialog):
 
         steps = Card()
         steps.setLayout(vbox(
-            item("history", f"Pano geçmişi  —  {hotkey_label(hk['panel'])}",
-                 "Kopyaladığın her şey burada. Ara, seç, Enter ile yapıştır."),
-            item("slots", f"Yuvalar  —  kaydet {hotkey_label(hk['slot_save_1'])}, yapıştır {hotkey_label(hk['slot_paste_1'])}",
-                 "Sık kullandığın dokuz içeriği numaralı yuvalarda tut."),
+            item("slots", f"Panolar  —  paneli aç {hotkey_label(hk['panel'])}",
+                 f"Seçtiğini bir panoya kaydet ({hotkey_label(hk['slot_save_1'])}), istediğin yerde yapıştır "
+                 f"({hotkey_label(hk['slot_paste_1'])}). İstediğin kadar pano; kısayolu dilediğin dokuzuna ver."),
             item("wand", f"Seçili metin işlemleri  —  {hotkey_label(hk['selection_actions'])}",
                  "Seçtiğin metni düzelt, çevir, büyük/küçük harfe çevir."),
             item("scan", f"Ekrandan metin oku  —  {hotkey_label(hk['ocr'])}",
-                 "Resimdeki, PDF'teki, videodaki yazıyı panoya al. Cihaz üzerinde çalışır."),
+                 "Resimdeki, PDF'teki, videodaki yazıyı kopyala. Cihaz üzerinde çalışır."),
             item("notes", f"Yapışkan notlar  —  {hotkey_label(hk['new_note'])}", "Masaüstünde not tut, hatırlatıcı kur."),
             spacing=14, margins=(16, 16, 16, 16)))
-        privacy = label("Verilerin yalnızca bu bilgisayarda kalır. Çeviri ve canlı yazım kapalı gelir; "
-                        "istersen Ayarlar'dan açabilirsin.", "Faint", wrap=True)
+        privacy = label("Kopyaladıkların izlenmez ve kaydedilmez; yalnız senin kaydettiklerin saklanır, o da bu "
+                        "bilgisayarda şifreli. Çeviri ve canlı yazım kapalı gelir.", "Faint", wrap=True)
         extra = ""
         if ctl.platform.name == "macos":
-            extra = ("macOS otomatik yapıştırma için “Erişilebilirlik” izni ister. İzin vermezsen içerik panoya "
+            extra = ("macOS otomatik yapıştırma için “Erişilebilirlik” izni ister. İzin vermezsen içerik sistem panosuna "
                      "kopyalanır, ⌘V ile yapıştırırsın.")
         btn = QPushButton("Başlayalım")
         btn.setObjectName("Primary")
         btn.clicked.connect(self.accept)
         self.setLayout(vbox(hbox(logo, vbox(label("ClipDesk'e hoş geldin", "PageTitle"),
-                                            label("Pano, yuvalar, hazır metinler ve notlar tek yerde.", "Muted"),
+                                            label("Panolar, hazır metinler ve notlar tek yerde.", "Muted"),
                                             spacing=2), None, spacing=14),
                             steps, privacy, label(extra, "Faint", wrap=True) if extra else 0,
                             hbox(None, btn), spacing=14, margins=(22, 22, 22, 20)))

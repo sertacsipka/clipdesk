@@ -36,25 +36,14 @@ class ClipContent:
 
 
 @dataclass
-class ClipItem:
-    id: int
-    content: ClipContent
-    source_app: str = ""
-    created_at: float = field(default_factory=time.time)
-    last_used_at: float = field(default_factory=time.time)
-    pinned: bool = False
-    use_count: int = 0
-    ocr_text: str = ""            # görseldeki yazı (aramada kullanılır)
-
-
-@dataclass
 class Slot:
     number: int
     content: ClipContent = field(default_factory=ClipContent)
     label: str = ""
     updated_at: float = 0.0
-    pinned: bool = False          # sabit yuva: kısayolla/panodan üzerine yazılmaz
+    pinned: bool = False          # sabit pano: kısayolla/panodan üzerine yazılmaz
     can_undo: bool = False        # önceki içerik geri alınabilir
+    hotkey: int = 0               # 1-9: bu panonun kısayol rakamı (0 = kısayol yok)
 
 
 @dataclass

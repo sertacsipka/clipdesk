@@ -6,7 +6,7 @@ import time
 import pytest
 
 from clipdesk.models import ClipContent, Note, Snippet
-from clipdesk.storage import Storage, content_hash
+from clipdesk.storage import MAX_SLOTS, Storage
 
 
 @pytest.fixture
@@ -16,37 +16,16 @@ def st(tmp_path):
     s.close()
 
 
-def test_dedupe_and_order(st):
-    a = st.add_clip(ClipContent(text="bir"))
-    st.add_clip(ClipContent(text="iki"))
-    time.sleep(0.01)
-    a2 = st.add_clip(ClipContent(text="bir"))
-    assert a == a2
-    assert [c.content.text for c in st.list_clips()] == ["bir", "iki"]
-
-
-def test_search_escapes_wildcards(st):
-    st.add_clip(ClipContent(text="yüzde 100% indirim"))
-    st.add_clip(ClipContent(text="başka"))
-    assert len(st.list_clips("100%")) == 1
-    assert len(st.list_clips("%")) == 1
-    assert len(st.list_clips("' OR 1=1 --")) == 0
-
-
-def test_prune_keeps_pinned(st):
-    ids = [st.add_clip(ClipContent(text=f"k{i}")) for i in range(10)]
-    st.set_pinned(ids[0], True)
-    st.prune(max_items=3, retention_days=0)
-    texts = {c.content.text for c in st.list_clips()}
-    assert "k0" in texts and len(texts) == 4
-
-
-def test_images_are_deleted_with_clip(st):
+def test_no_history_table_and_images_deleted_with_slot(st):
+    tables = {r[0] for r in st.db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    assert "clips" not in tables                     # otomatik pano geçmişi yok
     name = st.save_image(b"\x89PNG fake")
-    cid = st.add_clip(ClipContent(kind="image", image_path=name, text="Görsel"), digest="x")
+    st.set_slot(1, ClipContent(kind="image", image_path=name, text="Görsel"))
     assert st.image_file(name)
-    st.delete_clip(cid)
-    assert st.image_file(name) is None
+    n = st.add_slot()
+    st.set_slot(n, ClipContent(text="x"))
+    st.delete_slot(1)
+    assert st.image_file(name) is None and 1 not in st.slot_numbers()
 
 
 def test_image_name_traversal_rejected(st):
@@ -60,9 +39,25 @@ def test_slots_and_labels(st):
     s = st.get_slot(3)
     assert s.content.text == "yeni" and s.label == "Selam"
     with pytest.raises(ValueError):
-        st.set_slot(10, ClipContent(text="x"))
+        st.set_slot(MAX_SLOTS + 1, ClipContent(text="x"))
     st.clear_slot(3)
-    assert st.get_slot(3).content.is_empty()
+    assert st.get_slot(3).content.is_empty() and 3 in st.slot_numbers()     # boşaltılan pano kalır
+
+
+def test_unlimited_slots_and_assignable_hotkeys(st):
+    assert [s.hotkey for s in st.list_slots()] == list(range(1, 10))      # ilk dokuzu kendi rakamıyla
+    n = st.add_slot()
+    assert n == 10 and st.get_slot(10).hotkey == 0
+    st.set_slot(10, ClipContent(text="onuncu"))
+    st.set_slot_hotkey(10, 3)                       # 3 rakamı Pano 3'ten alınıp Pano 10'a verilir
+    assert st.slot_for_hotkey(3) == 10 and st.get_slot(3).hotkey == 0
+    st.set_slot_hotkey(10, 0)
+    assert st.slot_for_hotkey(3) is None
+    with pytest.raises(ValueError):
+        st.set_slot_hotkey(10, 12)
+    while st.add_slot() is not None:
+        pass
+    assert len(st.slot_numbers()) == MAX_SLOTS
 
 
 def test_snippets_and_notes(st):
@@ -79,8 +74,3 @@ def test_db_file_is_private(tmp_path):
     assert mode == 0o600
     assert stat.S_IMODE(os.stat(tmp_path / "img").st_mode) == 0o700
     s.close()
-
-
-def test_content_hash_depends_on_image():
-    c = ClipContent(kind="image", text="Görsel")
-    assert content_hash(c, b"a") != content_hash(c, b"b")

@@ -45,6 +45,10 @@ class RichEditor(QWidget):
         super().__init__(parent)
         self._loading = False
         self.edit = QTextEdit()
+        # İçerik e-postaya/Word'e gidecek: koyu temada da beyaz "kâğıt" üzerinde, gerçek renkleriyle görünsün
+        self.edit.setObjectName("RichPaper")
+        self.edit.setStyleSheet("#RichPaper { background: #FFFFFF; color: #1F2330; border-radius: 8px; "
+                                "selection-background-color: #C9D3FF; selection-color: #1F2330; }")
         self.edit.setAcceptRichText(True)
         self.edit.setTabChangesFocus(False)
         from PySide6.QtGui import QFontDatabase

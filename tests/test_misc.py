@@ -8,12 +8,12 @@ from clipdesk.settings import Settings, default_hotkeys
 
 def test_settings_validation_rejects_bad_values(tmp_path):
     p = tmp_path / "s.json"
-    p.write_text(json.dumps({"history_max_items": "çok", "history_retention_days": -5, "theme": "neon",
+    p.write_text(json.dumps({"max_image_mb": "çok", "panel_w": -5, "theme": "neon",
                              "translate_enabled": "evet", "excluded_apps": [1, 2], "hotkeys": {"panel": "Ctrl+B",
                                                                                                "bilinmeyen": "x"},
                              "unknown": 1}), encoding="utf-8")
     s = Settings.load(p)
-    assert s.history_max_items == 500 and s.history_retention_days == 30 and s.theme == "system"
+    assert s.max_image_mb == 8 and s.panel_w == 0 and s.theme == "system"
     assert s.translate_enabled is False and isinstance(s.excluded_apps, list) and s.excluded_apps
     assert s.hotkeys["panel"] == "Ctrl+B" and "bilinmeyen" not in s.hotkeys
     assert set(default_hotkeys()) == set(s.hotkeys)
@@ -22,15 +22,15 @@ def test_settings_validation_rejects_bad_values(tmp_path):
 def test_settings_roundtrip(tmp_path):
     p = tmp_path / "s.json"
     s = Settings()
-    s.history_max_items = 900
+    s.max_image_mb = 20
     s.save(p)
-    assert Settings.load(p).history_max_items == 900
+    assert Settings.load(p).max_image_mb == 20
 
 
 def test_settings_corrupt_file(tmp_path):
     p = tmp_path / "s.json"
     p.write_text("{bozuk", encoding="utf-8")
-    assert Settings.load(p).history_enabled is True
+    assert Settings.load(p).panel_on_top is True
 
 
 def test_default_hotkeys_unique():

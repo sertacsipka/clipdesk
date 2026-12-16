@@ -24,8 +24,9 @@ Desteklenen sürüm: en son yayımlanan sürüm.
 
 # Güvenlik tasarımı
 
-ClipDesk kopyalanan her şeyi ve (canlı yazım açıksa) klavyeyi görebilen bir uygulama. Bu yüzden
-varsayılan olarak en az yetkiyle çalışır ve hiçbir veri bilgisayardan çıkmaz.
+ClipDesk panoya ve (canlı yazım açıksa) klavyeye erişebilen bir uygulama. 2.3'ten beri **panoyu izlemez ve
+kopyalananları kendiliğinden kaydetmez**; yalnız kullanıcının bilerek kaydettikleri, şifreli olarak saklanır.
+Varsayılan olarak en az yetkiyle çalışır ve hiçbir veri bilgisayardan çıkmaz.
 
 ## Eski sürümle karşılaştırma
 
@@ -37,7 +38,8 @@ varsayılan olarak en az yetkiyle çalışır ve hiçbir veri bilgisayardan çı
 | Ham pano biçimleri | — | RTF, Excel (Biff12 / XML Spreadsheet) gibi biçimler sıkıştırılıp diğer verilerle aynı anahtarla şifrelenir. OLE/canlı bağlantı biçimleri ve pano gizlilik işaretleri hiç saklanmaz. Yerel görseller ancak dosya imzası görsel olduğu doğrulanırsa gömülür. |
 | OCR komutu | Görsel yolu PowerShell betiğine metin olarak ekleniyordu (komut enjeksiyonu riski) | Yol **ortam değişkeniyle** aktarılır; PowerShell tam yolundan, `-NoProfile -NonInteractive` ile çağrılır. |
 | Parola yöneticileri | Ayrım yok | Gizli işaretli pano içerikleri (macOS `org.nspasteboard.ConcealedType`, Windows `ExcludeClipboardContentFromMonitorProcessing`) **hiç kaydedilmez**. |
-| Hassas veri | Ayrım yok | Kart no (Luhn), IBAN (mod-97), T.C. kimlik no, özel anahtar ve API jetonları geçmişe yazılmaz. |
+| Pano geçmişi | Kopyalanan her şey (parolalar dahil) kaydediliyordu | **Kaldırıldı.** Pano izlenmez, kopyalananlar kaydedilmez. 2.3'e geçişte eski geçmiş ve görselleri diskte üzerine yazılarak silinir (secure_delete, VACUUM, WAL kesme). |
+| Hassas veri | Ayrım yok | Parola yöneticisinin “gizli” işaretli içeriği bilerek de olsa hiçbir panoya kaydedilmez; kart no (Luhn), IBAN (mod-97), T.C. kimlik no, özel anahtar ve API jetonu içeren metin için önce onay istenir. |
 | Silme | Normal SQLite silme | `PRAGMA secure_delete`: silinen içerik diskte üzerine yazılır; görseller dosya olarak silinir. |
 | Dosya izinleri | Varsayılan | Veri klasörü 0700, veritabanı ve görseller 0600 (macOS). Windows'ta kullanıcı profilinin ACL'si. |
 | Çeviri | Her zaman Google | macOS 26+'da **cihaz içi** (Apple Translation, ağ yok). Google Çeviri kapalı gelir; HTTPS + sertifika doğrulaması, 5000 karakter ve yanıt boyutu sınırı. |
@@ -45,7 +47,7 @@ varsayılan olarak en az yetkiyle çalışır ve hiçbir veri bilgisayardan çı
 | Diskte şifreleme | Yok | Metin alanları ve görseller AES-256-GCM; anahtar macOS Anahtar Zinciri'nde ("bu cihaz, ilk kilit açılıştan sonra") ya da Windows DPAPI ile kullanıcı hesabına bağlı. Tekrar algılama özetleri anahtarlı (HMAC). Eski şifresiz veri ilk açılışta şifrelenir ve VACUUM ile kalıntısı silinir. |
 | Windows parola alanları | Ayrım yok | Klasik Windows parola kutularında (ES_PASSWORD) canlı yazım çalışmaz; tarayıcılarda varsayılan olarak kapalı. |
 | Bağlantı izleme ekleri | Ayrım yok | `utm_*`, `fbclid`, `gclid` vb. kopyalanırken çıkarılır (kapatılabilir). |
-| Uygulama bazlı kayıt dışı | Yok | Listedeki uygulamalardan kopyalananlar geçmişe yazılmaz (ad içinde geçmesi yeter). |
+| Güncelleme | Yok | Yalnız tıklayıp onaylayınca; adres bu deponun sürüm sayfasıyla sınırlı, boyut sınırlı, dosya yayımlanan SHA256SUMS ile doğrulanmadan açılmaz. |
 | HTML önizleme | — | Betik, dış kaynak, olay öznitelikleri ve `javascript:` bağlantıları ayıklanır; uzaktan görsel yüklenmez. |
 | Kaynak | Anonim dosya paylaşım sitesi, imzasız | İmzalı dağıtım önerilir (packaging/README.md). |
 | Tek kopya | Genel ad | Kullanıcıya özel, yalnızca o kullanıcıya açık yerel soket. |

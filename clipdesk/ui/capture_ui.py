@@ -1,4 +1,4 @@
-"""Kırpılan ekran görüntüsü için hedef seçimi: panoya kopyala, ilk boş yuvaya kaydet, masaüstüne PNG, metni oku."""
+"""Kırpılan ekran görüntüsü için hedef seçimi: kopyala, ilk boş panoya kaydet, masaüstüne PNG, metni oku."""
 from __future__ import annotations
 
 from PySide6.QtCore import QPoint, QRectF, Qt, Signal
@@ -8,7 +8,7 @@ from PySide6.QtWidgets import QPushButton, QWidget
 from . import icons
 from .widgets import add_shadow, hbox
 
-TARGETS = [("copy", "copy", "Panoya kopyala", "1"), ("slot", "slots", "İlk boş yuvaya", "2"),
+TARGETS = [("copy", "copy", "Kopyala", "1"), ("slot", "slots", "İlk boş panoya", "2"),
            ("desktop", "folder", "Masaüstüne PNG", "3"), ("ocr", "scan", "Metni oku (OCR)", "4")]
 
 

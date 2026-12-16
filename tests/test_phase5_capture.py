@@ -42,8 +42,7 @@ def test_capture_to_clipboard_keeps_full_resolution(ctl, qapp):
     ctl.capture_to(_img(321, 123), "copy")
     got = QGuiApplication.clipboard().image()
     assert (got.width(), got.height()) == (321, 123)
-    item = ctl.storage.list_clips()[0]
-    assert item.content.kind == "image" and item.content.text == "Görsel 321×123"
+    assert all(sl.content.is_empty() for sl in ctl.storage.list_slots())      # hiçbir yere kaydedilmez
 
 
 def test_capture_to_first_free_unpinned_slot(ctl):
@@ -56,7 +55,7 @@ def test_capture_to_first_free_unpinned_slot(ctl):
     for n in range(3, 10):
         st.set_slot(n, ClipContent(text=str(n)))
     ctl.capture_to(_img(), "slot")
-    assert any("Boş yuva yok" in t for t in ctl.toasts)
+    assert any("Boş pano yok" in t for t in ctl.toasts)
 
 
 def test_capture_to_desktop_never_overwrites(ctl):
