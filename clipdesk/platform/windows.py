@@ -591,6 +591,23 @@ class WindowsPlatform(Platform):
                             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE)
         widget.setProperty("clipdesk_topmost", on)
 
+    def lift_window(self, widget) -> None:
+        from PySide6.QtGui import QGuiApplication
+        if QGuiApplication.platformName() != "windows":   # testlerde 'offscreen'
+            widget.raise_()
+            return
+        # Sahipsiz bir modal kutu, 'her zaman üstte' panelin arkasında kalıp tıklamaları engellemesin.
+        user32.SetWindowPos(int(widget.winId()), HWND_TOPMOST, 0, 0, 0, 0,
+                            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE)
+        widget.raise_()
+
+    def pause_topmost(self, widget, paused: bool) -> None:
+        from PySide6.QtGui import QGuiApplication
+        if not widget.property("clipdesk_topmost") or QGuiApplication.platformName() != "windows":
+            return
+        user32.SetWindowPos(int(widget.winId()), HWND_NOTOPMOST if paused else HWND_TOPMOST, 0, 0, 0, 0,
+                            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE)
+
     def prepare_app(self) -> None:
         try:
             ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("ClipDesk.App")

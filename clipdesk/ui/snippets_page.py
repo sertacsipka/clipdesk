@@ -362,8 +362,9 @@ class SnippetsPage(QWidget):
         chosen = dlg.selected()
         if not chosen:
             return
-        path, _ = QFileDialog.getSaveFileName(self, "Hazır metinleri dışa aktar",
-                                              str(Path.home() / "ClipDesk-hazir-metinler.json"), "JSON (*.json)")
+        with self.ctl.file_dialog():
+            path, _ = QFileDialog.getSaveFileName(self, "Hazır metinleri dışa aktar",
+                                                  str(Path.home() / "ClipDesk-hazir-metinler.json"), "JSON (*.json)")
         if not path:
             return
         Path(path).write_text(actions.snippets_to_json(chosen), encoding="utf-8")
@@ -398,7 +399,9 @@ class SnippetsPage(QWidget):
         from pathlib import Path
         from PySide6.QtWidgets import QFileDialog
         from .. import actions
-        path, _ = QFileDialog.getOpenFileName(self, "Hazır metinleri içe aktar", str(Path.home()), "JSON (*.json)")
+        with self.ctl.file_dialog():
+            path, _ = QFileDialog.getOpenFileName(self, "Hazır metinleri içe aktar", str(Path.home()),
+                                                  "JSON (*.json)")
         if not path:
             return
         try:

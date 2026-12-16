@@ -128,6 +128,14 @@ class Platform:
         if visible:
             widget.show()
 
+    def lift_window(self, widget) -> None:
+        """Modal iletişim kutusunu 'her zaman üstte' panelin de önüne çıkar (yoksa arkada kalıp
+        tıklamaları engelliyordu)."""
+        widget.raise_()
+
+    def pause_topmost(self, widget, paused: bool) -> None:
+        """Yerel (işletim sistemi) dosya penceresi açıkken panelin 'her zaman üstte'sini geçici bırak."""
+
     def activate_self(self) -> None:
         """Kendi penceremizi öne getirip klavye odağını almak için."""
         pass

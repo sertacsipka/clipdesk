@@ -370,6 +370,40 @@ class MacPlatform(Platform):
         app = AppKit.NSWorkspace.sharedWorkspace().frontmostApplication()
         return bool(app) and app.processIdentifier() == os.getpid()
 
+    @staticmethod
+    def _nswindow(widget):
+        from PySide6.QtGui import QGuiApplication
+        if not HAVE_PYOBJC or QGuiApplication.platformName() != "cocoa":   # testlerde 'offscreen'
+            return None
+        try:
+            view = objc.objc_object(c_void_p=int(widget.winId()))
+            return view.window()
+        except Exception:
+            return None
+
+    def lift_window(self, widget) -> None:
+        # Qt, 'her zaman üstte' pencereyi modal kutularla aynı düzeye (NSModalPanelWindowLevel) koyuyor;
+        # kutu panelin arkasında kalınca görünmüyor ama tıklamaları engelliyordu. Kutuyu bir üst düzeye al.
+        w = self._nswindow(widget)
+        if w is None:
+            widget.raise_()
+            return
+        w.setLevel_(AppKit.NSModalPanelWindowLevel + 1)
+        w.orderFrontRegardless()
+
+    def pause_topmost(self, widget, paused: bool) -> None:
+        w = self._nswindow(widget)
+        if w is None:
+            return
+        if paused:
+            widget.setProperty("clipdesk_level", int(w.level()))
+            w.setLevel_(AppKit.NSNormalWindowLevel)
+        else:
+            level = widget.property("clipdesk_level")
+            if level is not None:
+                w.setLevel_(int(level))
+                widget.setProperty("clipdesk_level", None)
+
     def activate_self(self) -> None:
         if HAVE_PYOBJC:
             AppKit.NSApplication.sharedApplication().activateIgnoringOtherApps_(True)

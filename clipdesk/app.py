@@ -8,12 +8,14 @@ import os
 import sys
 import time
 import uuid
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Callable, Dict, List, Optional
 
 from PySide6.QtCore import QMimeData, QObject, QPoint, QRunnable, Qt, QThreadPool, QTimer, QUrl, Signal
 from PySide6.QtGui import QCursor, QDesktopServices, QGuiApplication
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
+import shiboken6
 from PySide6.QtWidgets import QApplication, QMenu, QMessageBox, QSystemTrayIcon
 
 from . import APP_NAME, __version__, actions, paths, translate, turkish
@@ -89,6 +91,7 @@ class Controller(QObject):
             QTimer.singleShot(500, self._key_mismatch_dialog)
         self.platform = get_platform()
         self.platform.prepare_app()
+        app.focusWindowChanged.connect(self._on_focus_window)
         self.palette = theme.apply(app, self.settings.theme)
         self.toaster = Toast()
         self.panel = None
@@ -162,6 +165,35 @@ class Controller(QObject):
             app.applicationStateChanged.connect(self._app_state_changed)
         if self.settings.show_welcome:
             QTimer.singleShot(400, self._welcome)
+
+    def _on_focus_window(self, _window=None):
+        """Modal bir kutu odak alınca 'her zaman üstte' panelin önüne çıkar; yoksa arkada kalıp
+        görünmüyor ama tıklamaları engelliyordu."""
+        if self.quitting:
+            return
+        dlg = QApplication.activeModalWidget()
+        if dlg is not None and dlg.isWindow():
+            QTimer.singleShot(0, lambda d=dlg: self._lift_modal(d))
+
+    def _lift_modal(self, dlg):
+        try:
+            if shiboken6.isValid(dlg) and dlg.isVisible():
+                self.platform.lift_window(dlg)
+        except Exception:
+            log.debug("İletişim kutusu öne alınamadı", exc_info=True)
+
+    @contextmanager
+    def file_dialog(self):
+        """Yerel dosya penceresi 'her zaman üstte' panelin arkasında kalmasın."""
+        p = self.panel
+        paused = bool(p is not None and p.isVisible() and self.settings.panel_on_top)
+        if paused:
+            self.platform.pause_topmost(p, True)
+        try:
+            yield
+        finally:
+            if paused and shiboken6.isValid(p):
+                self.platform.pause_topmost(p, False)
 
     def _key_mismatch_dialog(self):
         box = QMessageBox(QMessageBox.Warning, "Şifreleme anahtarı bulunamadı",
@@ -442,8 +474,9 @@ class Controller(QObject):
             self.toast("Parolalar eşleşmedi", "warn")
             return
         name = time.strftime("ClipDesk-yedek-%Y%m%d-%H%M.clipdesk")
-        path, _ = QFileDialog.getSaveFileName(parent, "Yedeği kaydet", str(Path.home() / name),
-                                              "ClipDesk yedeği (*.clipdesk)")
+        with self.file_dialog():
+            path, _ = QFileDialog.getSaveFileName(parent, "Yedeği kaydet", str(Path.home() / name),
+                                                  "ClipDesk yedeği (*.clipdesk)")
         if not path:
             return
         try:
@@ -457,7 +490,9 @@ class Controller(QObject):
     def restore_backup(self, parent=None):
         from PySide6.QtWidgets import QFileDialog, QInputDialog, QLineEdit
         from . import backup
-        path, _ = QFileDialog.getOpenFileName(parent, "Yedeği aç", str(Path.home()), "ClipDesk yedeği (*.clipdesk)")
+        with self.file_dialog():
+            path, _ = QFileDialog.getOpenFileName(parent, "Yedeği aç", str(Path.home()),
+                                                  "ClipDesk yedeği (*.clipdesk)")
         if not path:
             return
         pw, ok = QInputDialog.getText(parent, "Yedekten geri yükle", "Yedek parolası:", QLineEdit.Password)
@@ -1461,8 +1496,9 @@ class Controller(QObject):
         if not notes:
             self.toast("Tarihli ya da hatırlatıcılı not yok", "warn")
             return
-        path, _ = QFileDialog.getSaveFileName(parent, "Notları takvime aktar",
-                                              str(Path.home() / "ClipDesk-notlar.ics"), "Takvim (*.ics)")
+        with self.file_dialog():
+            path, _ = QFileDialog.getSaveFileName(parent, "Notları takvime aktar",
+                                                  str(Path.home() / "ClipDesk-notlar.ics"), "Takvim (*.ics)")
         if not path:
             return
         Path(path).write_text(cal.to_ics(notes), encoding="utf-8")
@@ -1798,6 +1834,10 @@ class Controller(QObject):
             return
         self._shut_down = True
         self.quitting = True
+        try:
+            self.app.focusWindowChanged.disconnect(self._on_focus_window)
+        except (RuntimeError, TypeError):
+            pass
         try:
             for w in list(self.note_windows.values()):
                 w.close()
