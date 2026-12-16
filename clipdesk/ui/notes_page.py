@@ -309,6 +309,9 @@ class NotesPage(QWidget):
         self.btn_col = QPushButton(icons.icon("plus", p.text), "  Sütun")
         self.btn_col.setToolTip("Yeni sütun ekle")
         self.btn_col.clicked.connect(self.add_column)
+        self.btn_calendar = QPushButton(icons.icon("calendar", p.text), "  Takvim")
+        self.btn_calendar.setToolTip("Not takvimi: masaüstünde açık kalabilen takvim; Outlook / Google'a aktarma")
+        self.btn_calendar.clicked.connect(self.ctl.show_calendar)
         self.btn_windows = QPushButton(icons.icon("external", p.text), "")
         self.btn_windows.setToolTip("Masaüstü notları: basamakla, sağ kenara diz, tahtaya topla")
         self.btn_windows.clicked.connect(self._windows_menu)
@@ -328,7 +331,7 @@ class NotesPage(QWidget):
         self.editor.closed.connect(self.reload)
         for w in (self.f_category, self.f_color, self.f_priority):
             w.setSizeAdjustPolicy(QComboBox.AdjustToContents)
-        self.setLayout(vbox(hbox(self.btn_new, self.btn_col, None, self.btn_archive, self.btn_windows, self.btn_bubble,
+        self.setLayout(vbox(hbox(self.btn_new, self.btn_col, self.btn_calendar, None, self.btn_archive, self.btn_windows, self.btn_bubble,
                                  spacing=6),
                             hbox(self.f_category, self.f_color, self.f_priority, self.f_alarm, None, spacing=6),
                             hbox(scroll, self.editor, spacing=10), spacing=8))
@@ -420,6 +423,9 @@ class NotesPage(QWidget):
         m.addAction(icons.icon("edit", p.text), "Düzenle", lambda: self.edit_in_app(note_id))
         m.addAction(icons.icon("external", p.text), "Masaüstünde göster", lambda: self.ctl.open_note(note_id))
         m.addAction(icons.icon("bell", p.text), "Alarm…", lambda: self.ctl.set_note_alarm(note_id, self))
+        cal_menu = m.addMenu(icons.icon("calendar", p.text), "Takvime ekle")
+        cal_menu.addAction("Outlook / Apple Takvim (.ics)", lambda: self.ctl.add_note_to_calendar(note_id, "ics"))
+        cal_menu.addAction("Google Takvim (tarayıcıda)", lambda: self.ctl.add_note_to_calendar(note_id, "google"))
         colors = m.addMenu(icons.icon("palette", p.text), "Renk")
         for key in NOTE_COLORS:
             colors.addAction(color_icon(key), NOTE_COLOR_NAMES.get(key, key),

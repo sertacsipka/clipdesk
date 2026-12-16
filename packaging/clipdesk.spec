@@ -50,8 +50,8 @@ if IS_MAC:
         info_plist={
             "CFBundleName": "ClipDesk",
             "CFBundleDisplayName": "ClipDesk",
-            "CFBundleShortVersionString": "2.4.1",
-            "CFBundleVersion": "2.4.1",
+            "CFBundleShortVersionString": "2.5.0",
+            "CFBundleVersion": "2.5.0",
             "LSUIElement": True,                     # Dock simgesi yok, menü çubuğunda yaşar
             "LSMinimumSystemVersion": "11.0",
             "NSHighResolutionCapable": True,

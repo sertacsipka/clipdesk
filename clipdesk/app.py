@@ -110,6 +110,7 @@ class Controller(QObject):
         self.alarm_cards: Dict[int, object] = {}
         self.main_bubble = None
         self._update_info = None
+        self.calendar_window = None
         self.suggestion_card = None
         self._suggest_hotkey_on = False
         self.selection_bubble = None
@@ -1406,6 +1407,69 @@ class Controller(QObject):
             if not d.remove:
                 self.toast("Alarm kuruldu")
 
+    # ---- takvim
+    def open_note_in_panel(self, note_id: int):
+        """Notu Notlar ekranındaki düzenleme alanında açar."""
+        self.show_panel("notes")
+        self.panel.pages["notes"].edit_in_app(note_id)
+
+    def show_calendar(self):
+        from .ui.calendar_window import CalendarWindow
+        if self.calendar_window is None:
+            self.calendar_window = CalendarWindow(self)
+            self.calendar_window.setWindowIcon(icons.app_icon())
+            geo = QGuiApplication.primaryScreen().availableGeometry()
+            w = self.calendar_window
+            w.move(geo.right() - w.width() - 24, geo.top() + 40)
+        self.calendar_window.show()
+        self.platform.activate_window(self.calendar_window)
+
+    def calendar_menu(self, note_id: int, pos, parent=None):
+        p = theme.current()
+        m = QMenu(parent)
+        m.addAction(icons.icon("calendar", p.text), "Outlook / Apple Takvim'e ekle (.ics)",
+                    lambda: self.add_note_to_calendar(note_id, "ics"))
+        m.addAction(icons.icon("external", p.text), "Google Takvim'e ekle (tarayıcıda açılır)",
+                    lambda: self.add_note_to_calendar(note_id, "google"))
+        self._calendar_menu_ref = m
+        m.exec(pos)
+
+    def add_note_to_calendar(self, note_id: int, target: str):
+        """Tek notu takvim uygulamasına ekler. .ics varsayılan takvim uygulamasında (Outlook, Apple Takvim)
+        açılır; Google için doldurulmuş etkinlik sayfası tarayıcıda açılır (kaydetmek kullanıcıya kalır)."""
+        from . import calendar_export as cal
+        n = self.storage.get_note(note_id)
+        if n is None:
+            return
+        if not cal.has_date(n):
+            self.toast("Önce nota bir tarih ya da hatırlatıcı ver", "warn")
+            return
+        if target == "google":
+            QDesktopServices.openUrl(QUrl(cal.google_url(n)))
+            self.toast("Google Takvim açıldı; etkinliği orada kaydet")
+            return
+        path = paths.temp_dir() / f"ClipDesk-not-{n.id}.ics"
+        path.write_text(cal.to_ics([n]), encoding="utf-8")
+        paths.restrict_file(path)
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
+        self.toast("Takvim uygulamasında açıldı; eklemek için onayla")
+
+    def export_calendar_ics(self, parent=None):
+        from PySide6.QtWidgets import QFileDialog
+        from . import calendar_export as cal
+        notes = [n for n in self.storage.list_notes() if cal.has_date(n)]
+        if not notes:
+            self.toast("Tarihli ya da hatırlatıcılı not yok", "warn")
+            return
+        path, _ = QFileDialog.getSaveFileName(parent, "Notları takvime aktar",
+                                              str(Path.home() / "ClipDesk-notlar.ics"), "Takvim (*.ics)")
+        if not path:
+            return
+        Path(path).write_text(cal.to_ics(notes), encoding="utf-8")
+        paths.restrict_file(Path(path))
+        self.toast(f"{len(notes)} not takvim dosyasına aktarıldı. Outlook / Apple Takvim'de aç ya da "
+                   "Google Takvim > Ayarlar > İçe aktar ile ekle.", "info", 6000)
+
     # ---- masaüstü notlarını düzenleme
     def _open_note_windows(self):
         return [w for w in self.note_windows.values() if w.isVisible()]
@@ -1679,6 +1743,7 @@ class Controller(QObject):
         m = QMenu()
         self.act_panel = m.addAction(icons.icon("slots", p.text), "Paneli aç", self.show_panel)
         self.act_note = m.addAction(icons.icon("notes", p.text), "Yeni not", lambda: self.new_note())
+        m.addAction(icons.icon("calendar", p.text), "Not takvimi", self.show_calendar)
         self.act_ocr = m.addAction(icons.icon("scan", p.text), "Ekrandan metin oku", self.start_ocr)
         self.act_shot = m.addAction(icons.icon("copy", p.text), "Ekran görüntüsü al…", lambda: self.start_capture(None))
         m.addSeparator()
@@ -1716,7 +1781,7 @@ class Controller(QObject):
     # ================================================================ bakım ve çıkış
     def _maintenance(self):
         self.storage.cleanup_orphan_images()
-        for f in paths.temp_dir().glob("*.png"):
+        for f in list(paths.temp_dir().glob("*.png")) + list(paths.temp_dir().glob("*.ics")):
             try:
                 if time.time() - f.stat().st_mtime > 600:
                     f.unlink()

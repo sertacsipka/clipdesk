@@ -3,18 +3,61 @@ from __future__ import annotations
 
 import re
 
-from PySide6.QtCore import QRegularExpression, Qt
-from PySide6.QtGui import QRegularExpressionValidator
-from PySide6.QtWidgets import (QAbstractItemView, QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QPushButton,
-                               QSplitter, QWidget)
+from PySide6.QtCore import QRegularExpression, QSize, Qt
+from PySide6.QtGui import QColor, QRegularExpressionValidator
+from PySide6.QtWidgets import (QAbstractItemView, QLineEdit, QListView, QListWidget, QListWidgetItem, QMessageBox,
+                               QPushButton, QSplitter, QStyle, QStyledItemDelegate, QWidget)
 
-from ..models import ClipContent, Snippet
+from ..models import ClipContent, Snippet, normalize_tags
 from ..richtext import document_to_email_html, has_rich_content
 from . import icons, theme
 from .rich_editor import RichEditor
 from .widgets import Card, hbox, label, vbox
 
 ABBR_RE = r"^[^\s.,;:!?)\]}\"']{2,24}$"
+
+
+SUBTITLE_ROLE = Qt.UserRole + 1
+
+
+class SnippetDelegate(QStyledItemDelegate):
+    """Listede iki satır: kalın konu, altında soluk etiketler ve kısaltma."""
+
+    def sizeHint(self, option, index):
+        fm = option.fontMetrics
+        sub = index.data(SUBTITLE_ROLE)
+        return QSize(option.rect.width(), fm.height() * (2 if sub else 1) + 18)
+
+    def paint(self, painter, option, index):
+        from PySide6.QtGui import QFont, QPalette
+        opt = option
+        self.initStyleOption(opt, index)
+        text, sub = opt.text, index.data(SUBTITLE_ROLE) or ""
+        opt.text = ""
+        opt.widget.style().drawControl(QStyle.CE_ItemViewItem, opt, painter, opt.widget)
+        r = opt.rect.adjusted(10, 7, -8, -6)
+        icon_w = 0
+        if not opt.icon.isNull():
+            icon_w = 22
+        painter.save()
+        col = opt.palette.color(QPalette.Text)          # seçim zemini açık renk: yazı her zaman okunur kalsın
+        f = QFont(opt.font)
+        f.setBold(True)
+        painter.setFont(f)
+        painter.setPen(col)
+        fm = painter.fontMetrics()
+        painter.drawText(r.adjusted(icon_w, 0, 0, 0), Qt.AlignLeft | Qt.AlignTop,
+                         fm.elidedText(text, Qt.ElideRight, r.width() - icon_w))
+        if sub:
+            f2 = QFont(opt.font)
+            f2.setPointSizeF(max(7.5, f2.pointSizeF() - 1.5))
+            painter.setFont(f2)
+            c2 = QColor(col)
+            c2.setAlpha(150)
+            painter.setPen(c2)
+            painter.drawText(r.adjusted(icon_w, fm.height() + 1, 0, 0), Qt.AlignLeft | Qt.AlignTop,
+                             painter.fontMetrics().elidedText(sub, Qt.ElideRight, r.width() - icon_w))
+        painter.restore()
 
 
 class SnippetsPage(QWidget):
@@ -46,19 +89,39 @@ class SnippetsPage(QWidget):
         self.btn_io = QPushButton(icons.icon("folder", p.text), "")
         self.btn_io.setToolTip("Dışa / içe aktar")
         self.btn_io.clicked.connect(self._io_menu)
+        self.list.setItemDelegate(SnippetDelegate(self.list))
+        # etiket süzgeci: "Tümü" + kullanılan etiketler (tek tıkla süzer)
+        self.tag_filter = ""
+        self.tags_bar = QListWidget()
+        self.tags_bar.setFlow(QListView.LeftToRight)
+        self.tags_bar.setWrapping(True)
+        self.tags_bar.setResizeMode(QListView.Adjust)
+        self.tags_bar.setSpacing(2)
+        self.tags_bar.setMaximumHeight(58)
+        self.tags_bar.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.tags_bar.setStyleSheet(
+            "QListWidget { background: transparent; border: none; }"
+            " QListWidget::item { border-radius: 9px; padding: 2px 8px; background: rgba(127,127,127,0.12); }"
+            f" QListWidget::item:selected {{ background: {p.accent}; color: #FFFFFF; }}")
+        self.tags_bar.setToolTip("Etikete göre süz")
+        self.tags_bar.itemClicked.connect(self._tag_clicked)
         left = QWidget()
         self.mode_hint = label("", "Faint", wrap=True)
         left.setLayout(vbox(hbox(label("Metinler", "SectionTitle"), None, self.btn_mode, self.btn_io,
                                  self.btn_new, spacing=6),
-                            self.list, self.mode_hint, spacing=8))
+                            self.tags_bar, self.list, self.mode_hint, spacing=8))
 
         self.ed_title = QLineEdit()
-        self.ed_title.setPlaceholderText("Başlık (örn. E-posta imzası)")
+        self.ed_title.setPlaceholderText("Konu — soldaki listede görünür (örn. Çelenk bağış talebi yanıtı)")
+        self.ed_title.setToolTip("Bu hazır metnin neyle ilgili olduğu. E-postaya eklenmez; yalnız listede görünür.")
+        self.ed_title.setAccessibleName("Konu")
         self.ed_abbr = QLineEdit()
         self.ed_abbr.setPlaceholderText("Kısaltma (örn. /imza)")
         self.ed_abbr.setValidator(QRegularExpressionValidator(QRegularExpression(ABBR_RE)))
-        self.ed_folder = QLineEdit()
-        self.ed_folder.setPlaceholderText("Klasör (isteğe bağlı)")
+        self.ed_tags = QLineEdit()
+        self.ed_tags.setPlaceholderText("Etiketler (örn. #bağış #çelenk)")
+        self.ed_tags.setToolTip("Boşlukla ayır; soldaki etiket düğmeleriyle süzersin")
+        self.ed_tags.setAccessibleName("Etiketler")
         self.ed_text = RichEditor()
         self.ed_text.setPlaceholderText("Metin…\n\nYer tutucular: {tarih} {saat} {gün} {yıl} {pano}\n"
                                         "Doldurmalı alan: {?Ad} — yapıştırırken sorulur")
@@ -78,7 +141,7 @@ class SnippetsPage(QWidget):
         self.btn_delete.setToolTip("Sil")
         self.btn_delete.clicked.connect(self.delete)
         editor = Card()
-        editor.setLayout(vbox(hbox(self.ed_title, spacing=8), hbox(self.ed_abbr, self.ed_folder, spacing=8),
+        editor.setLayout(vbox(hbox(self.ed_title, spacing=8), hbox(self.ed_abbr, self.ed_tags, spacing=8),
                               self.ed_text, self.raw_note,
                               label("Kısaltmada boşluk ve noktalama olamaz. Önüne “/” koymak (örn. /adres) yanlışlıkla "
                                     "açılmayı önler.", "Faint", wrap=True),
@@ -128,13 +191,17 @@ class SnippetsPage(QWidget):
         self.list.blockSignals(True)
         self.list.clear()
         select = None
-        for s in self.ctl.storage.list_snippets(self.query):
-            text = s.title or s.text.split("\n", 1)[0][:40] or "(adsız)"
-            if s.abbreviation:
-                text += f"    {s.abbreviation}"
-            if s.folder:
-                text = f"{s.folder} › {text}"
-            it = QListWidgetItem(text)
+        all_snips = self.ctl.storage.list_snippets(self.query)
+        self._refresh_tags(self.ctl.storage.list_snippets())
+        for s in all_snips:
+            if self.tag_filter and self.tag_filter.casefold() not in (t.casefold() for t in s.tag_list()):
+                continue
+            title = s.title or s.text.strip().split("\n", 1)[0][:60] or "(konusuz)"
+            sub = " · ".join(x for x in (" ".join(s.tag_list()), s.abbreviation) if x)
+            if not s.title:
+                sub = ("konu yok · " + sub) if sub else "konu yok"
+            it = QListWidgetItem(title)
+            it.setData(SUBTITLE_ROLE, sub)
             if s.html or s.formats:
                 it.setToolTip("Biçimli metin")
                 it.setIcon(icons.icon("palette", theme.current().muted))
@@ -157,7 +224,7 @@ class SnippetsPage(QWidget):
         self.current_id = s.id
         self.ed_title.setText(s.title)
         self.ed_abbr.setText(s.abbreviation)
-        self.ed_folder.setText(s.folder)
+        self.ed_tags.setText(" ".join(s.tag_list()))
         if s.html:
             self.ed_text.set_html(s.html)
             self._raw = (s.html, dict(s.formats))
@@ -170,7 +237,7 @@ class SnippetsPage(QWidget):
     def new(self):
         self.current_id = None
         self.list.clearSelection()
-        for w in (self.ed_title, self.ed_abbr, self.ed_folder):
+        for w in (self.ed_title, self.ed_abbr, self.ed_tags):
             w.clear()
         self.ed_text.clear()
         self._raw = None
@@ -235,6 +302,10 @@ class SnippetsPage(QWidget):
         if not text.strip():
             self.ctl.toast("Metin boş olamaz", "warn")
             return
+        if not self.ed_title.text().strip():
+            self.ctl.toast("Bir konu yaz: listede bu metni ondan tanıyacaksın", "warn", 3500)
+            self.ed_title.setFocus()
+            return
         abbr = self.ed_abbr.text().strip()
         if abbr and not re.match(ABBR_RE, abbr):
             self.ctl.toast("Kısaltma geçersiz", "warn")
@@ -251,7 +322,7 @@ class SnippetsPage(QWidget):
             html = document_to_email_html(self.ed_text.document())
         old = next((x for x in self.ctl.storage.list_snippets() if x.id == self.current_id), None)
         s = Snippet(id=self.current_id, title=self.ed_title.text().strip()[:120], text=text,
-                    abbreviation=abbr, folder=self.ed_folder.text().strip()[:60], html=html, formats=formats,
+                    abbreviation=abbr, tags=" ".join(normalize_tags(self.ed_tags.text())), html=html, formats=formats,
                     sort_order=old.sort_order if old else 0)
         self.current_id = self.ctl.storage.save_snippet(s)
         self.ctl.signals.snippets_changed.emit()
@@ -276,16 +347,52 @@ class SnippetsPage(QWidget):
         m.exec(self.btn_io.mapToGlobal(self.btn_io.rect().bottomLeft()))
 
     def export_json(self):
+        """Önce hangi hazır metinlerin aktarılacağı seçilir (tek tek ya da etikete göre)."""
         from pathlib import Path
         from PySide6.QtWidgets import QFileDialog
         from .. import actions, paths
-        path, _ = QFileDialog.getSaveFileName(self, "Hazır metinleri dışa aktar", str(Path.home() / "ClipDesk-hazir-metinler.json"),
-                                              "JSON (*.json)")
+        from .snippet_export import ExportDialog
+        snippets = self.ctl.storage.list_snippets()
+        if not snippets:
+            self.ctl.toast("Dışa aktarılacak hazır metin yok", "warn")
+            return
+        dlg = ExportDialog(snippets, self, preselect_tag=self.tag_filter)
+        if not dlg.exec():
+            return
+        chosen = dlg.selected()
+        if not chosen:
+            return
+        path, _ = QFileDialog.getSaveFileName(self, "Hazır metinleri dışa aktar",
+                                              str(Path.home() / "ClipDesk-hazir-metinler.json"), "JSON (*.json)")
         if not path:
             return
-        Path(path).write_text(actions.snippets_to_json(self.ctl.storage.list_snippets()), encoding="utf-8")
+        Path(path).write_text(actions.snippets_to_json(chosen), encoding="utf-8")
         paths.restrict_file(Path(path))
-        self.ctl.toast("Hazır metinler dışa aktarıldı (dosya şifresizdir)")
+        self.ctl.toast(f"{len(chosen)} hazır metin dışa aktarıldı (dosya şifresizdir)")
+
+    # ------------------------------------------------------------------ etiket süzgeci
+    def _refresh_tags(self, snippets):
+        tags = {}
+        for sn in snippets:
+            for t in sn.tag_list():
+                tags.setdefault(t.casefold(), t)
+        names = sorted(tags.values(), key=str.casefold)
+        if self.tag_filter and self.tag_filter.casefold() not in tags:
+            self.tag_filter = ""
+        self.tags_bar.blockSignals(True)
+        self.tags_bar.clear()
+        for name in ["Tümü"] + names:
+            it = QListWidgetItem(name)
+            it.setData(Qt.UserRole, "" if name == "Tümü" else name)
+            self.tags_bar.addItem(it)
+            if (it.data(Qt.UserRole) or "") == self.tag_filter:
+                it.setSelected(True)
+        self.tags_bar.blockSignals(False)
+        self.tags_bar.setVisible(bool(names))
+
+    def _tag_clicked(self, item):
+        self.tag_filter = item.data(Qt.UserRole) or ""
+        self.reload()
 
     def import_json(self):
         from pathlib import Path

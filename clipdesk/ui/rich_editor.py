@@ -109,7 +109,8 @@ class RichEditor(QWidget):
         self.size_box.setEditable(True)
         self.size_box.addItems(SIZES)
         self.size_box.setCurrentText("11")
-        self.size_box.setMaximumWidth(64)
+        self.size_box.setMinimumWidth(78)
+        self.size_box.setMaximumWidth(90)
         self.size_box.textActivated.connect(self._set_size)
 
         self.b_bold = self._btn("B", "Kalın (Ctrl+B)", self._toggle_bold, checkable=True, bold=True)
@@ -278,8 +279,12 @@ class RichEditor(QWidget):
             b.blockSignals(True)
             b.setChecked(on)
             b.blockSignals(False)
-        if fmt.fontPointSize() > 0:
-            self.size_box.setCurrentText(f"{fmt.fontPointSize():g}")
+        pt = fmt.fontPointSize()
+        if pt <= 0 and fmt.font().pixelSize() > 0:
+            pt = round(fmt.font().pixelSize() * 0.75 * 2) / 2      # px → punto (yarım puntoya yuvarla)
+        if pt <= 0:
+            pt = self.edit.document().defaultFont().pointSizeF() or 11
+        self.size_box.setCurrentText(f"{pt:g}")
         fams = fmt.fontFamilies()
         if isinstance(fams, (list, tuple)) and fams:
             self.font_box.set_family(fams[0])

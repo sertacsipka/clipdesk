@@ -8,11 +8,14 @@ from clipdesk.models import Snippet
 
 
 def test_snippets_json_roundtrip_and_validation():
-    raw = actions.snippets_to_json([Snippet(id=1, title="İmza", text="Saygılarımla", abbreviation="/imza")])
+    raw = actions.snippets_to_json([Snippet(id=1, title="İmza", text="Saygılarımla", abbreviation="/imza",
+                                            tags="#imza bağış")])
     items = actions.snippets_from_json(raw)
-    assert items == [{"title": "İmza", "text": "Saygılarımla", "abbreviation": "/imza", "folder": ""}]
+    assert items == [{"title": "İmza", "text": "Saygılarımla", "abbreviation": "/imza", "tags": "#imza #bağış"}]
+    legacy = json.dumps({"items": [{"title": "A", "text": "x", "folder": "Bağış İşleri"}]})   # eski klasörlü dosya
+    assert actions.snippets_from_json(legacy)[0]["tags"] == "#Bağış-İşleri"
     bad = json.dumps({"items": [{"title": 1, "text": "x"}, {"text": ""}, {"text": "ok", "abbreviation": "bo şluk"}, "x"]})
-    assert actions.snippets_from_json(bad) == [{"title": "", "text": "ok", "abbreviation": "", "folder": ""}]
+    assert actions.snippets_from_json(bad) == [{"title": "", "text": "ok", "abbreviation": "", "tags": ""}]
     with pytest.raises(ValueError):
         actions.snippets_from_json("[]")
 

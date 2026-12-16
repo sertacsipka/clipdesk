@@ -101,14 +101,14 @@ def apply(app, theme: str) -> Palette:
     return p
 
 
-def _chevron(color: str) -> str:
+def _chevron(color: str, name: str = "chevron") -> str:
     """Açılır kutuların ok işareti (QSS yalnız dosyadan resim yükleyebildiği için önbelleğe PNG yazılır)."""
     from .. import paths
     from . import icons
-    path = paths.ensure_private_dir(paths.data_dir() / "ui") / f"chevron-{color.lstrip('#')}.png"
+    path = paths.ensure_private_dir(paths.data_dir() / "ui") / f"{name}-{color.lstrip('#')}.png"
     if not path.exists():
         try:
-            icons.pixmap("chevron", color, 24).save(str(path), "PNG")
+            icons.pixmap(name, color, 24).save(str(path), "PNG")
         except Exception:
             return ""
     return path.as_posix()
@@ -183,6 +183,10 @@ QLineEdit:focus, QPlainTextEdit:focus, QTextEdit:focus, QSpinBox:focus, QComboBo
 QComboBox::drop-down, QDateTimeEdit::drop-down {{ border: none; width: 24px; }}
 QComboBox::down-arrow, QDateTimeEdit::down-arrow {{ image: url("{_chevron(p.muted)}"); width: 12px; height: 12px; }}
 QComboBox {{ padding-right: 26px; }}
+QListView::indicator, QTreeView::indicator {{ width: 16px; height: 16px; border: 1px solid {p.border};
+    border-radius: 4px; background: {p.surface}; }}
+QListView::indicator:checked, QTreeView::indicator:checked {{ background: {p.accent}; border-color: {p.accent};
+    image: url("{_chevron('#FFFFFF', 'check')}"); }}
 QComboBox QAbstractItemView {{ background: {p.surface}; border: 1px solid {p.border}; border-radius: 8px;
     selection-background-color: {p.accent_soft}; selection-color: {p.text}; padding: 4px; }}
 QSpinBox::up-button, QSpinBox::down-button {{ width: 0; border: none; }}

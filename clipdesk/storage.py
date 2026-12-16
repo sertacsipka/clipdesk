@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Dict, Iterable, List, Optional
 
 from . import paths
-from .models import DEFAULT_COLUMNS, ClipContent, Note, NoteColumn, Slot, Snippet
+from .models import DEFAULT_COLUMNS, ClipContent, Note, NoteColumn, Slot, Snippet, normalize_tags
 from .vault import Vault, VaultError
 
 SCHEMA_VERSION = 7
@@ -46,6 +46,17 @@ _I_FOLD = str.maketrans({"İ": "i", "I": "i", "ı": "i"})
 def fold(text: str) -> str:
     """Aramada büyük/küçük harf ve Türkçe I/İ/ı/i farkını yok sayar ("iş" → "İŞ"yi de bulur)."""
     return (text or "").translate(_I_FOLD).casefold()
+
+
+def _tags_from_column(value: str) -> str:
+    """Hazır metin etiketleri 'folder' sütununda tutulur. Eski sürümlerin klasör adı ("Bağış İşleri") tek bir
+    etikete (#Bağış-İşleri) çevrilir; yeni değerler zaten "#a #b" biçimindedir."""
+    value = (value or "").strip()
+    if not value:
+        return ""
+    if value.startswith("#"):
+        return value
+    return "#" + "-".join(value.split())
 
 
 class Storage:
@@ -554,7 +565,7 @@ class Storage:
     def list_snippets(self, query: str = "") -> List[Snippet]:
         rows = self.db.execute("SELECT * FROM snippets").fetchall()
         out = [Snippet(id=r["id"], title=self._d(r["title"]), text=self._d(r["text"]),
-                       abbreviation=self._d(r["abbreviation"]), folder=self._d(r["folder"]),
+                       abbreviation=self._d(r["abbreviation"]), tags=_tags_from_column(self._d(r["folder"])),
                        sort_order=r["sort_order"], updated_at=r["updated_at"],
                        html=self._d(r["html"]) if "html" in r.keys() else "",
                        formats=self._unpack_formats(r["formats"]) if "formats" in r.keys() else {}) for r in rows]
@@ -568,7 +579,7 @@ class Storage:
         now = time.time()
         if not s.id and not s.sort_order:
             s.sort_order = (self.db.execute("SELECT COALESCE(MAX(sort_order), 0) FROM snippets").fetchone()[0] or 0) + 1
-        vals = (self._e(s.title), self._e(s.text), self._e(s.abbreviation), self._e(s.folder), s.sort_order, now,
+        vals = (self._e(s.title), self._e(s.text), self._e(s.abbreviation), self._e(" ".join(normalize_tags(s.tags))), s.sort_order, now,
                 self._e(s.html), self._pack_formats(s.formats))
         if s.id:
             self.db.execute(

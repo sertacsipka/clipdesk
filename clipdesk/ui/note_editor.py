@@ -103,6 +103,11 @@ class NoteEditorPane(QFrame):
         self.btn_alarm_off.setAutoRaise(True)
         self.btn_alarm_off.clicked.connect(self._clear_alarm)
 
+        self.btn_to_cal = QPushButton(icons.icon("calendar", p.text), "")
+        self.btn_to_cal.setToolTip("Takvime ekle: Outlook / Apple Takvim (.ics) ya da Google Takvim")
+        self.btn_to_cal.setAccessibleName("Takvime ekle")
+        self.btn_to_cal.clicked.connect(lambda: (self.save(), self.ctl.calendar_menu(
+            self.note_id, self.btn_to_cal.mapToGlobal(self.btn_to_cal.rect().bottomLeft()), self)))
         self.btn_desktop = QPushButton(icons.icon("external", p.text), "  Masaüstünde göster")
         self.btn_desktop.clicked.connect(self._to_desktop)
         self.btn_done = QPushButton(icons.icon("check", p.text), "")
@@ -136,7 +141,7 @@ class NoteEditorPane(QFrame):
         scroll.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Expanding)
         self.setLayout(vbox(hbox(self.header, None, btn_close, spacing=4), scroll,
                             self.btn_desktop,
-                            hbox(self.btn_done, self.btn_archive, None, self.btn_delete, spacing=4),
+                            hbox(self.btn_done, self.btn_archive, self.btn_to_cal, None, self.btn_delete, spacing=4),
                             spacing=8, margins=(12, 10, 12, 12)))
 
         for w in (self.title,):

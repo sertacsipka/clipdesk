@@ -46,16 +46,29 @@ class Slot:
     hotkey: int = 0               # 1-9: bu panonun kısayol rakamı (0 = kısayol yok)
 
 
+def normalize_tags(text: str) -> List[str]:
+    """"İş, #acil bağış" → ["#iş", "#acil", "#bağış"]; tekrarsız, sırayı korur."""
+    out = []
+    for t in (text or "").replace(",", " ").split():
+        t = "#" + t.strip("#").strip()
+        if len(t) > 1 and t.casefold() not in (x.casefold() for x in out):
+            out.append(t[:32])
+    return out[:20]
+
+
 @dataclass
 class Snippet:
     id: Optional[int]
     title: str = ""
     text: str = ""
     abbreviation: str = ""        # örn. ";imza" — canlı yazımda boşluk ile açılır
-    folder: str = ""
+    tags: str = ""                # "#imza #bağış" — sol listede süzmek için (eski "klasör" alanının yerine)
     sort_order: int = 0
     html: str = ""                # biçimli metin (boşsa düz metin)
     formats: Dict[str, bytes] = field(default_factory=dict)   # panodan alınmış ham biçimler
+
+    def tag_list(self) -> List[str]:
+        return normalize_tags(self.tags)
     updated_at: float = field(default_factory=time.time)
 
 

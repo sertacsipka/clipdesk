@@ -137,7 +137,7 @@ def snippets_to_json(snippets) -> str:
     import json
     items = []
     for s in snippets:
-        it = {"title": s.title, "text": s.text, "abbreviation": s.abbreviation, "folder": s.folder}
+        it = {"title": s.title, "text": s.text, "abbreviation": s.abbreviation, "tags": s.tags}
         if getattr(s, "html", ""):
             it["html"] = s.html          # biçim (ham Office biçimleri dışa aktarılmaz)
         items.append(it)
@@ -145,7 +145,7 @@ def snippets_to_json(snippets) -> str:
 
 
 def snippets_from_json(raw: str):
-    """Doğrulanmış (title, text, abbreviation, folder) sözlükleri döndürür; geçersiz girdide ValueError."""
+    """Doğrulanmış (title, text, abbreviation, tags[, html]) sözlükleri döndürür; geçersiz girdide ValueError."""
     import json
     if len(raw) > 50 * 1024 * 1024:
         raise ValueError("Dosya çok büyük")
@@ -156,11 +156,19 @@ def snippets_from_json(raw: str):
     for it in data["items"][:MAX_IMPORT_ITEMS]:
         if not isinstance(it, dict):
             continue
-        vals = {k: it.get(k, "") for k in ("title", "text", "abbreviation", "folder")}
+        vals = {k: it.get(k, "") for k in ("title", "text", "abbreviation")}
+        legacy = it.get("folder", "")                       # eski dışa aktarımlardaki klasör adı
+        tags = it.get("tags", "")
+        if not isinstance(tags, str) or not isinstance(legacy, str):
+            continue
+        if not tags and legacy.strip():
+            tags = "#" + "-".join(legacy.split())
+        vals["tags"] = tags
         if not all(isinstance(v, str) for v in vals.values()) or not vals["text"].strip():
             continue
         vals["title"] = vals["title"][:120]
-        vals["folder"] = vals["folder"][:60]
+        from .models import normalize_tags
+        vals["tags"] = " ".join(normalize_tags(vals["tags"]))
         vals["text"] = vals["text"][:MAX_SNIPPET_TEXT]
         if vals["abbreviation"] and not re.match(r"^[^\s.,;:!?)\]}\"']{2,24}$", vals["abbreviation"]):
             vals["abbreviation"] = ""
