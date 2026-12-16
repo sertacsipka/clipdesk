@@ -101,6 +101,19 @@ def apply(app, theme: str) -> Palette:
     return p
 
 
+def _chevron(color: str) -> str:
+    """Açılır kutuların ok işareti (QSS yalnız dosyadan resim yükleyebildiği için önbelleğe PNG yazılır)."""
+    from .. import paths
+    from . import icons
+    path = paths.ensure_private_dir(paths.data_dir() / "ui") / f"chevron-{color.lstrip('#')}.png"
+    if not path.exists():
+        try:
+            icons.pixmap("chevron", color, 24).save(str(path), "PNG")
+        except Exception:
+            return ""
+    return path.as_posix()
+
+
 def stylesheet(p: Palette) -> str:
     return f"""
 * {{ outline: none; }}
@@ -167,7 +180,9 @@ QLineEdit, QPlainTextEdit, QTextEdit, QTextBrowser, QSpinBox, QComboBox, QDateTi
     selection-background-color: {p.accent}; selection-color: white; }}
 QLineEdit:focus, QPlainTextEdit:focus, QTextEdit:focus, QSpinBox:focus, QComboBox:focus, QDateTimeEdit:focus {{
     border: 1px solid {p.accent}; }}
-QComboBox::drop-down {{ border: none; width: 22px; }}
+QComboBox::drop-down, QDateTimeEdit::drop-down {{ border: none; width: 24px; }}
+QComboBox::down-arrow, QDateTimeEdit::down-arrow {{ image: url("{_chevron(p.muted)}"); width: 12px; height: 12px; }}
+QComboBox {{ padding-right: 26px; }}
 QComboBox QAbstractItemView {{ background: {p.surface}; border: 1px solid {p.border}; border-radius: 8px;
     selection-background-color: {p.accent_soft}; selection-color: {p.text}; padding: 4px; }}
 QSpinBox::up-button, QSpinBox::down-button {{ width: 0; border: none; }}

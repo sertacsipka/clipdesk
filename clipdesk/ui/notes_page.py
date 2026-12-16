@@ -26,15 +26,18 @@ def _chip(text: str, fg: str, bg: str = "rgba(0,0,0,0.07)") -> QLabel:
 
 class NoteCard(QFrame):
     clicked = Signal(int)
+    double_clicked = Signal(int)
     menu_requested = Signal(int, object)
 
-    def __init__(self, note: Note, done: bool = False, parent=None):
+    def __init__(self, note: Note, done: bool = False, parent=None, selected: bool = False):
         super().__init__(parent)
         self.note = note
         self.done = done
         self._press = None
         bg, fg = NOTE_COLORS.get(note.color, NOTE_COLORS["sun"])
         border = "" if theme.current().dark else " border: 1px solid rgba(0,0,0,0.07);"
+        if selected:
+            border = f" border: 2px solid {theme.current().accent};"
         self.setStyleSheet(f"NoteCard {{ background: {bg}; border-radius: 12px;{border} }}"
                            f" QLabel {{ color: {fg}; background: transparent; }}")
         self.setCursor(Qt.PointingHandCursor)
@@ -63,6 +66,11 @@ class NoteCard(QFrame):
             chips.append(_chip(note.category, fg))
         for t in note.tag_list()[:3]:
             chips.append(_chip(t, fg))
+        if note.due_at:
+            overdue = not done and time.localtime(note.due_at)[:3] < time.localtime()[:3]
+            chips.append(_chip("📅 " + time.strftime("%d.%m", time.localtime(note.due_at)),
+                               "#FFFFFF" if overdue else fg, "#E03131" if overdue else "rgba(0,0,0,0.07)"))
+            chips[-1].setToolTip("Tarihi geçti" if overdue else "Notun tarihi")
         if note.remind_at and not note.reminded:
             chips.append(_chip("⏰ " + time.strftime("%d.%m %H:%M", time.localtime(note.remind_at)), fg))
         if note.is_open:
@@ -81,7 +89,7 @@ class NoteCard(QFrame):
             eff = QGraphicsOpacityEffect(self)
             eff.setOpacity(0.55)
             self.setGraphicsEffect(eff)
-        self.setToolTip("Tıkla: masaüstü notu olarak aç · sürükle: taşı · sağ tık: düzenle, alarm, renk…")
+        self.setToolTip("Tıkla: düzenle · çift tıkla: masaüstünde göster · sürükle: taşı · sağ tık: diğer işlemler")
         self.setAccessibleName(f"Not: {title.text()}")
 
     def contextMenuEvent(self, e):
@@ -121,13 +129,18 @@ class NoteCard(QFrame):
             self.clicked.emit(self.note.id)
         super().mouseReleaseEvent(e)
 
+    def mouseDoubleClickEvent(self, e):
+        if e.button() == Qt.LeftButton:
+            self._press = None
+            self.double_clicked.emit(self.note.id)
+
 
 class ColumnWidget(QFrame):
     dropped = Signal(int, int, int)          # note_id, column_id, index
     add_requested = Signal(int)
     menu_requested = Signal(int, object)
 
-    def __init__(self, col: NoteColumn, notes, parent=None):
+    def __init__(self, col: NoteColumn, notes, parent=None, selected_id=None):
         super().__init__(parent)
         self.col = col
         self.setObjectName("KanbanColumn")
@@ -176,7 +189,7 @@ class ColumnWidget(QFrame):
         self.cards_layout.setSpacing(8)
         self.cards = []
         for n in notes:
-            card = NoteCard(n, done=col.is_done)
+            card = NoteCard(n, done=col.is_done, selected=n.id == selected_id)
             self.cards.append(card)
             self.cards_layout.addWidget(card)
         self.indicator = QFrame()
@@ -258,7 +271,7 @@ class ColumnWidget(QFrame):
 
 class NotesPage(QWidget):
     title = "Notlar"
-    hint = "Not tahtası · kartı sürükle · tıkla: masaüstüne çıkar · sağ tık: düzenle"
+    hint = "Not tahtası · tıkla: düzenle · çift tıkla: masaüstünde göster · sürükle: taşı"
 
     def __init__(self, ctl, parent=None):
         super().__init__(parent)
@@ -310,12 +323,15 @@ class NotesPage(QWidget):
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.NoFrame)
         scroll.setWidget(self.board_host)
+        from .note_editor import NoteEditorPane
+        self.editor = NoteEditorPane(ctl)
+        self.editor.closed.connect(self.reload)
         for w in (self.f_category, self.f_color, self.f_priority):
             w.setSizeAdjustPolicy(QComboBox.AdjustToContents)
         self.setLayout(vbox(hbox(self.btn_new, self.btn_col, None, self.btn_archive, self.btn_windows, self.btn_bubble,
                                  spacing=6),
                             hbox(self.f_category, self.f_color, self.f_priority, self.f_alarm, None, spacing=6),
-                            scroll, spacing=8))
+                            hbox(scroll, self.editor, spacing=10), spacing=8))
         ctl.signals.notes_changed.connect(self.reload)
         self.reload()
 
@@ -369,19 +385,28 @@ class NotesPage(QWidget):
         ids = {c.id for c in cols}
         for i, col in enumerate(cols):
             own = [n for n in notes if n.column_id == col.id or (i == 0 and n.column_id not in ids)]
-            w = ColumnWidget(col, own)
+            w = ColumnWidget(col, own, selected_id=self.editor.note_id if self.editor.isVisible() else None)
             w.dropped.connect(self._dropped)
             w.add_requested.connect(self.add_note)
             w.menu_requested.connect(self._column_menu)
             for card in w.cards:
-                card.clicked.connect(self.ctl.open_note)
+                card.clicked.connect(self.edit_in_app)
+                card.double_clicked.connect(self.ctl.open_note)
                 card.menu_requested.connect(self._card_menu)
             self.board.addWidget(w)
         self.board.addStretch(1)
 
     # ------------------------------------------------------------------ kartlar
     def add_note(self, column_id: int):
-        self.ctl.edit_note(None, column_id=column_id, parent=self)
+        """Yeni notu hemen oluşturup sağdaki alanda açar (boş bırakılırsa kapatınca silinir)."""
+        from ..models import Note
+        nid = self.ctl.storage.save_note(Note(id=None, column_id=column_id))
+        self.editor.open_note(nid, focus_title=True)
+        self.reload()
+
+    def edit_in_app(self, note_id: int):
+        self.editor.open_note(note_id)
+        self.reload()
 
     def _dropped(self, note_id: int, column_id: int, index: int):
         self.ctl.move_note(note_id, column_id, index)
@@ -392,8 +417,8 @@ class NotesPage(QWidget):
         if note is None:
             return
         m = QMenu(self)
-        m.addAction(icons.icon("edit", p.text), "Düzenle…", lambda: self.ctl.edit_note(note_id, parent=self))
-        m.addAction(icons.icon("external", p.text), "Masaüstüne çıkar", lambda: self.ctl.open_note(note_id))
+        m.addAction(icons.icon("edit", p.text), "Düzenle", lambda: self.edit_in_app(note_id))
+        m.addAction(icons.icon("external", p.text), "Masaüstünde göster", lambda: self.ctl.open_note(note_id))
         m.addAction(icons.icon("bell", p.text), "Alarm…", lambda: self.ctl.set_note_alarm(note_id, self))
         colors = m.addMenu(icons.icon("palette", p.text), "Renk")
         for key in NOTE_COLORS:

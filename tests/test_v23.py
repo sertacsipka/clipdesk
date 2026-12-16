@@ -184,3 +184,55 @@ def test_empty_notes_are_not_restored_or_kept(ctl, qapp):
     ctl.open_note(real_open)
     ctl.note_windows[real_open].close()
     assert st.get_note(real_open) is not None and not st.get_note(real_open).is_open
+
+
+def test_note_is_edited_in_app_and_desktop_only_on_request(ctl, qapp):
+    from clipdesk.models import Note
+    ctl.show_panel("notes")
+    page = ctl.panel.pages["notes"]
+    nid = ctl.storage.save_note(Note(id=None, title="Toplantı", body="gündem"))
+    page.reload()
+    card = next(c for i in range(page.board.count()) if page.board.itemAt(i).widget()
+                for c in page.board.itemAt(i).widget().cards if c.note.id == nid)
+    card.clicked.emit(nid)                                  # tek tık: uygulama içinde düzenle
+    ed = page.editor
+    assert ed.isVisible() and ed.note_id == nid and not ctl.note_windows
+    ed.body.setPlainText("gündem: bütçe")
+    ed.has_date.setChecked(True)
+    from PySide6.QtCore import QDate
+    ed.date.setDate(QDate(2027, 1, 15))
+    ed.save()
+    n = ctl.storage.get_note(nid)
+    assert n.body == "gündem: bütçe" and __import__("time").localtime(n.due_at)[:3] == (2027, 1, 15)
+    ed._quick_alarm("+1 saat")
+    assert ctl.storage.get_note(nid).remind_at > 0
+    card2 = next(c for i in range(page.board.count()) if page.board.itemAt(i).widget()
+                 for c in page.board.itemAt(i).widget().cards if c.note.id == nid)
+    card2.double_clicked.emit(nid)                          # çift tık: masaüstünde göster
+    assert nid in ctl.note_windows
+    ed.close_editor()
+    assert not ed.isVisible()
+
+
+def test_new_note_from_board_opens_editor_and_empty_is_discarded(ctl):
+    ctl.show_panel("notes")
+    page = ctl.panel.pages["notes"]
+    before = len(ctl.storage.list_notes())
+    page.add_note(0)
+    assert page.editor.isVisible() and len(ctl.storage.list_notes()) == before + 1
+    page.editor.close_editor()                              # hiçbir şey yazılmadı
+    assert len(ctl.storage.list_notes()) == before
+
+
+def test_font_picker_lists_email_safe_fonts_first(qapp):
+    from PySide6.QtGui import QFontDatabase
+    from clipdesk.ui.rich_editor import EMAIL_SAFE_FONTS, FontPicker
+    fp = FontPicker("Arial")
+    installed = {f.casefold() for f in QFontDatabase.families()}
+    safe = [n for n in EMAIL_SAFE_FONTS if n.casefold() in installed]
+    assert [fp.itemData(i) for i in range(len(safe))] == safe
+    assert fp.count() > len(safe) >= 1 and not fp.isEditable()
+    got = []
+    fp.family_chosen.connect(got.append)
+    fp.activated.emit(0)
+    assert got == [safe[0]]

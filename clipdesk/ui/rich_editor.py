@@ -4,12 +4,54 @@ from __future__ import annotations
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QColor, QFont, QKeySequence, QTextCharFormat, QTextCursor, QTextLength, QTextListFormat, \
     QTextTableFormat
-from PySide6.QtWidgets import (QColorDialog, QComboBox, QDialog, QDialogButtonBox, QFontComboBox, QFormLayout,
+from PySide6.QtWidgets import (QColorDialog, QComboBox, QDialog, QDialogButtonBox, QFormLayout,
                                QInputDialog, QSpinBox, QTextEdit, QToolButton, QWidget)
 
 from .widgets import SpellHighlighter, hbox, vbox
 
 SIZES = ["8", "9", "10", "10.5", "11", "12", "14", "16", "18", "20", "24", "28", "36"]
+
+
+# E-postada alıcının bilgisayarında da bulunma olasılığı yüksek yazı tipleri (önce bunlar listelenir)
+EMAIL_SAFE_FONTS = ["Arial", "Calibri", "Aptos", "Helvetica", "Helvetica Neue", "Segoe UI", "Verdana", "Tahoma",
+                    "Trebuchet MS", "Georgia", "Times New Roman", "Cambria", "Garamond", "Palatino Linotype",
+                    "Book Antiqua", "Courier New", "Consolas"]
+
+
+class FontPicker(QComboBox):
+    """Açılır yazı tipi listesi: önce e-postaya uygun yazı tipleri (kendi görünümleriyle), sonra diğerleri."""
+    family_chosen = Signal(str)
+
+    def __init__(self, current: str, parent=None):
+        super().__init__(parent)
+        from PySide6.QtGui import QFontDatabase
+        self.setEditable(False)
+        self.setMaxVisibleItems(18)
+        self.setToolTip("Yazı tipi — üstteki e-posta için güvenli olanlar, alıcıda da aynı görünür")
+        self.setAccessibleName("Yazı tipi")
+        families = QFontDatabase.families()
+        installed = {f.casefold(): f for f in families}
+        safe = [installed[n.casefold()] for n in EMAIL_SAFE_FONTS if n.casefold() in installed]
+        for fam in safe:
+            self.addItem(fam, fam)
+            self.setItemData(self.count() - 1, QFont(fam, 12), Qt.FontRole)
+        others = [fam for fam in families if fam not in safe and not fam.startswith((".", "@"))
+                  and not QFontDatabase.isPrivateFamily(fam)]
+        if others:
+            self.insertSeparator(self.count())
+            for fam in others:
+                self.addItem(fam, fam)
+        self.set_family(current)
+        self.activated.connect(lambda i: self.family_chosen.emit(self.itemData(i)))
+
+    def set_family(self, family: str):
+        i = self.findData(family)
+        if i < 0 and family:
+            self.insertItem(0, family, family)
+            i = 0
+        self.blockSignals(True)
+        self.setCurrentIndex(max(0, i))
+        self.blockSignals(False)
 
 
 class _TableDialog(QDialog):
@@ -61,10 +103,8 @@ class RichEditor(QWidget):
         self.edit.textChanged.connect(self._changed)
         self.edit.currentCharFormatChanged.connect(self._sync_toolbar)
 
-        self.font_box = QFontComboBox()
-        self.font_box.setMaximumWidth(150)
-        self.font_box.setCurrentFont(f)
-        self.font_box.currentFontChanged.connect(lambda font: self._merge(family=font.family()))
+        self.font_box = FontPicker(f.family())
+        self.font_box.family_chosen.connect(lambda fam: self._merge(family=fam))
         self.size_box = QComboBox()
         self.size_box.setEditable(True)
         self.size_box.addItems(SIZES)
@@ -240,3 +280,6 @@ class RichEditor(QWidget):
             b.blockSignals(False)
         if fmt.fontPointSize() > 0:
             self.size_box.setCurrentText(f"{fmt.fontPointSize():g}")
+        fams = fmt.fontFamilies()
+        if isinstance(fams, (list, tuple)) and fams:
+            self.font_box.set_family(fams[0])

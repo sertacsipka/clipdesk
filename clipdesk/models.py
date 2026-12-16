@@ -111,6 +111,7 @@ class Note:
     category: str = ""
     tags: str = ""                # "#iş #acil" biçiminde, boşlukla ayrılmış
     shaded: bool = False          # masaüstü notu tek satıra katlanmış
+    due_at: float = 0.0           # takvimden seçilen tarih (0 = yok); alarmdan bağımsız
 
     def tag_list(self) -> List[str]:
         return [t if t.startswith("#") else "#" + t for t in self.tags.replace(",", " ").split() if t.strip("#")]

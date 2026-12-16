@@ -25,7 +25,7 @@ from . import paths
 from .models import DEFAULT_COLUMNS, ClipContent, Note, NoteColumn, Slot, Snippet
 from .vault import Vault, VaultError
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 MAX_SLOTS = 99                  # açılabilecek en çok pano; kısayol yalnız 9 tanesine verilebilir
 MAX_FORMATS_BYTES = 24 * 1024 * 1024     # bir kayıttaki ham biçimlerin toplam üst sınırı
 SLOT_UNDO_DEPTH = 10
@@ -188,6 +188,13 @@ class Storage:
             self.db.commit()
         if version < 6:
             self._migrate_v6()
+        if version < 7:
+            # 7: notlara takvim tarihi
+            cols = {r[1] for r in self.db.execute("PRAGMA table_info(notes)")}
+            if cols and "due_at" not in cols:
+                self.db.execute("ALTER TABLE notes ADD COLUMN due_at REAL NOT NULL DEFAULT 0")
+            self.db.execute("PRAGMA user_version=7")
+            self.db.commit()
 
     def _migrate_v6(self) -> None:
         """6: otomatik pano geçmişi kaldırıldı (eski kayıtlar kalıcı silinir); panolar sınırsız, kısayol atanabilir."""
@@ -593,7 +600,7 @@ class Storage:
     # ------------------------------------------------------------------ notlar
     _NOTE_COLS = ("title", "body", "color", "x", "y", "w", "h", "on_top", "is_open",
                   "remind_at", "reminded", "archived", "repeat", "column_id", "sort_order", "priority",
-                  "category", "tags", "shaded")
+                  "category", "tags", "shaded", "due_at")
     _NOTE_ENC = ("title", "body", "category", "tags")
 
     def _row_note(self, r: sqlite3.Row) -> Note:
@@ -608,7 +615,8 @@ class Storage:
                     priority=r["priority"] if "priority" in k else 1,
                     category=self._d(r["category"]) if "category" in k else "",
                     tags=self._d(r["tags"]) if "tags" in k else "",
-                    shaded=bool(r["shaded"]) if "shaded" in k else False)
+                    shaded=bool(r["shaded"]) if "shaded" in k else False,
+                    due_at=r["due_at"] if "due_at" in k else 0.0)
 
     def list_notes(self, archived: bool = False, query: str = "") -> List[Note]:
         rows = self.db.execute("SELECT * FROM notes WHERE archived=? ORDER BY sort_order, updated_at DESC",
@@ -759,12 +767,13 @@ class Storage:
 
         Boş metin şifrelenmeden "" olarak saklandığından içerik çözülmeden anlaşılır.
         """
-        cur = self.db.execute("DELETE FROM notes WHERE title='' AND body='' AND remind_at=0")
+        cur = self.db.execute("DELETE FROM notes WHERE title='' AND body='' AND remind_at=0 AND due_at=0")
         self.db.commit()
         return cur.rowcount
 
     def note_is_empty(self, note_id: int) -> bool:
-        r = self.db.execute("SELECT title='' AND body='' AND remind_at=0 FROM notes WHERE id=?", (note_id,)).fetchone()
+        r = self.db.execute("SELECT title='' AND body='' AND remind_at=0 AND due_at=0 FROM notes WHERE id=?",
+                            (note_id,)).fetchone()
         return bool(r and r[0])
 
     def open_notes(self) -> Iterable[Note]:
