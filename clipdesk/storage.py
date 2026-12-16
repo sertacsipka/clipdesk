@@ -754,5 +754,18 @@ class Storage:
         finally:
             dst.close()
 
+    def purge_empty_notes(self) -> int:
+        """Başlığı, metni ve alarmı olmayan (hiçbir şey içermeyen) notları siler; silinen sayısını döndürür.
+
+        Boş metin şifrelenmeden "" olarak saklandığından içerik çözülmeden anlaşılır.
+        """
+        cur = self.db.execute("DELETE FROM notes WHERE title='' AND body='' AND remind_at=0")
+        self.db.commit()
+        return cur.rowcount
+
+    def note_is_empty(self, note_id: int) -> bool:
+        r = self.db.execute("SELECT title='' AND body='' AND remind_at=0 FROM notes WHERE id=?", (note_id,)).fetchone()
+        return bool(r and r[0])
+
     def open_notes(self) -> Iterable[Note]:
         return [self._row_note(r) for r in self.db.execute("SELECT * FROM notes WHERE is_open=1 AND archived=0")]

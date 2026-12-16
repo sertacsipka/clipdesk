@@ -2,8 +2,8 @@
 from __future__ import annotations
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (QComboBox, QGridLayout, QListWidget, QListWidgetItem, QPlainTextEdit, QPushButton,
-                               QSplitter, QWidget)
+from PySide6.QtWidgets import (QComboBox, QGridLayout, QListView, QListWidget, QListWidgetItem, QPlainTextEdit,
+                               QPushButton, QSplitter, QWidget)
 
 from .. import turkish
 from ..actions import ACTIONS
@@ -22,14 +22,14 @@ class ToolsPage(QWidget):
         self.ctl = ctl
         p = theme.current()
         self.input = QPlainTextEdit()
-        self.input.setPlaceholderText("Metni buraya yaz ya da son kopyaladığını “Al” ile getir…")
+        self.input.setPlaceholderText("Metni buraya yaz ya da son kopyaladığını “Kopyalananı al” ile getir…")
         self.highlighter = SpellHighlighter(self.input.document())
         self.input.textChanged.connect(self._refresh_issues)
-        btn_from_cb = QPushButton(icons.icon("paste", p.text), "  Al")
-        btn_from_cb.setToolTip("Son kopyaladığın metni buraya al")
+        btn_from_cb = QPushButton(icons.icon("paste", p.text), "  Kopyalananı al")
+        btn_from_cb.setToolTip("Son kopyaladığın metni buraya getirir")
         btn_from_cb.clicked.connect(lambda: self.set_text(self.ctl.clipboard_text()))
-        btn_ocr = QPushButton(icons.icon("scan", p.text), "")
-        btn_ocr.setToolTip("Ekrandan metin oku")
+        btn_ocr = QPushButton(icons.icon("scan", p.text), "  Ekrandan oku")
+        btn_ocr.setToolTip("Ekranın bir bölümünü seç; içindeki yazı buraya gelir")
         btn_ocr.clicked.connect(self.ctl.start_ocr)
         btn_ocr.setEnabled(self.ctl.platform.supports_ocr)
 
@@ -51,27 +51,40 @@ class ToolsPage(QWidget):
         self.btn_translate.clicked.connect(self.translate)
         self.translate_note = label("", "Faint", wrap=True)
 
+        # Öneriler kısa etiketler hâlinde ("herkez → herkes"); tek tık uygular, sağ tık diğer seçenekler
         self.issues = QListWidget()
-        self.issues.setMaximumHeight(130)
-        self.issues.itemDoubleClicked.connect(self._apply_issue)
+        self.issues.setFlow(QListView.LeftToRight)
+        self.issues.setWrapping(True)
+        self.issues.setResizeMode(QListView.Adjust)
+        self.issues.setSpacing(3)
+        self.issues.setMaximumHeight(96)
+        self.issues.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.issues.setCursor(Qt.PointingHandCursor)
+        self.issues.setStyleSheet(
+            "QListWidget { background: transparent; border: none; }"
+            " QListWidget::item { border-radius: 9px; padding: 3px 9px; background: rgba(127,127,127,0.13); }"
+            " QListWidget::item:hover { background: rgba(76,111,255,0.22); }")
+        self.issues.itemClicked.connect(self._apply_issue)
         self.issues.setContextMenuPolicy(Qt.CustomContextMenu)
         self.issues.customContextMenuRequested.connect(self._issue_menu)
-        self.issues.setToolTip("Çift tıkla: ilk öneriyi uygula · Sağ tıkla: diğer öneriler")
-        self.btn_fix_all = QPushButton(icons.icon("check", p.text), "  Tümünü düzelt")
-        self.btn_fix_all.clicked.connect(lambda: self.apply(turkish.fix_text))
+        self.btn_fix_all = QPushButton(icons.icon("check", p.text), "  Tümü")
+        self.btn_fix_all.clicked.connect(lambda: self.apply(lambda t: turkish.fix_text(t, include_questions=True)))
+        self.btn_fix_all.setToolTip("TDK, soru eki ve noktalama hatalarını birlikte düzeltir. Sözlükte olmayan kelimeler "
+                                    "(özel adlar bozulmasın diye) tek tek, etiketine tıklayarak düzeltilir.")
         self.issue_title = label("Yazım önerileri", "SectionTitle")
 
-        btn_copy = QPushButton(icons.icon("copy", p.text), "")
-        btn_copy.setToolTip("Kopyala")
+        btn_copy = QPushButton(icons.icon("copy", p.text), "  Kopyala")
+        btn_copy.setToolTip("Metni kopyala")
         btn_copy.clicked.connect(self.copy)
         btn_paste = QPushButton(icons.icon("paste", "#FFFFFF"), "  Yapıştır")
         btn_paste.setObjectName("Primary")
         btn_paste.clicked.connect(self.paste)
 
         left = Card()
-        left.setLayout(vbox(hbox(btn_from_cb, btn_ocr, None, btn_copy, btn_paste, spacing=6), self.input,
-                            hbox(self.issue_title, None, self.btn_fix_all), self.issues,
-                            spacing=10, margins=(12, 12, 12, 12)))
+        left.setLayout(vbox(hbox(btn_from_cb, btn_ocr, None, spacing=6), self.input,
+                            hbox(self.issue_title, None, self.btn_fix_all, spacing=6), self.issues,
+                            hbox(None, btn_copy, btn_paste, spacing=6),
+                            spacing=8, margins=(12, 12, 12, 12)))
         right = Card()
         right.setLayout(vbox(label("Dönüştür", "SectionTitle"), grid, 6,
                              label("Çeviri", "SectionTitle"), hbox(self.lang, self.btn_translate, spacing=6),
@@ -146,25 +159,37 @@ class ToolsPage(QWidget):
         text = self.input.toPlainText()
         issues = turkish.check_text(text) if len(text) < 50000 else []
         self.issues.clear()
+        from .spell_ui import _vis, kind_color
+        from PySide6.QtGui import QColor
+        shown = 0
         for i in issues[:200]:
             original = text[i.start:i.end]
-            if i.kind == "spell":
-                alts = ", ".join(i.alternatives[:4]) or "öneri yok"
-                label_text = f"“{original}”  sözlükte yok — öneriler: {alts}"
-            else:
-                label_text = f"“{original.strip() or '␣'}” → “{i.suggestion.strip() or '␣'}”   {i.message}"
-            it = QListWidgetItem(label_text)
+            if i.kind == "spell" and not i.alternatives:
+                continue                          # uygulanacak öneri yok; metinde altı çizili kalır
+            it = QListWidgetItem(f"{_vis(original)} → {_vis(i.suggestion)}")
+            it.setForeground(QColor(kind_color(i.kind)))
+            tip = i.message + "\nTıkla: uygula"
+            if len(i.alternatives) > 1:
+                tip += " · Sağ tık: diğer öneriler (" + ", ".join(i.alternatives[1:5]) + ")"
+            it.setToolTip(tip)
             it.setData(Qt.UserRole, (i.start, i.end, i.suggestion, original, tuple(i.alternatives)))
             self.issues.addItem(it)
-        self.issue_title.setText(f"Yazım önerileri ({len(issues)})" if issues else "Yazım önerileri — sorun bulunmadı")
+            shown += 1
+        self.issue_title.setText(f"Öneriler ({shown})" if shown else "Yazım sorunu yok")
+        self.issue_title.setToolTip("Bir öneriye tıkla: metinde hemen uygulanır (Ctrl+Z geri alır)")
         self.btn_fix_all.setEnabled(any(i.kind != "spell" for i in issues))
-        self.issues.setVisible(bool(issues))
+        self.issues.setVisible(shown > 0)
 
     def _apply_issue(self, item, chosen: str = None):
+        """Öneriyi metinde yerinde uygular (Ctrl+Z ile geri alınabilir, imleç yerinde kalır)."""
+        from PySide6.QtGui import QTextCursor
         start, end, suggestion, original, _alts = item.data(Qt.UserRole)
-        text = self.input.toPlainText()
-        if text[start:end] == original:
-            self.input.setPlainText(text[:start] + (chosen or suggestion) + text[end:])
+        if self.input.toPlainText()[start:end] != original:
+            return
+        cur = QTextCursor(self.input.document())
+        cur.setPosition(start)
+        cur.setPosition(end, QTextCursor.KeepAnchor)
+        cur.insertText(chosen or suggestion)
 
     def _issue_menu(self, pos):
         item = self.issues.itemAt(pos)

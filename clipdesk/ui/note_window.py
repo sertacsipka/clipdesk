@@ -325,7 +325,13 @@ class NoteWindow(QWidget):
             pass
         if not self.deleted:
             self.save()
-            if not getattr(self.ctl, "quitting", False):
+            if self.ctl.storage.note_is_empty(self.note.id):
+                # İçine hiçbir şey yazılmamış not iz bırakmaz (çıkışta da açık sayılıp geri gelmesin)
+                self.ctl.storage.delete_note(self.note.id)
+                self.deleted = True
+                if not getattr(self.ctl, "quitting", False):
+                    self.ctl.signals.notes_changed.emit()
+            elif not getattr(self.ctl, "quitting", False):
                 self.ctl.storage.update_note(self.note.id, is_open=False)
                 self.ctl.signals.notes_changed.emit()
         self.closed.emit(self.note.id)

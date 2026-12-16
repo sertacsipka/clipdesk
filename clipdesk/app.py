@@ -141,6 +141,7 @@ class Controller(QObject):
         self._update_timer = QTimer(self, interval=6 * 3600_000, timeout=self.check_for_updates)
         self._update_timer.start()
 
+        self.storage.purge_empty_notes()          # boş not kutucukları açılışta ekrana gelmesin
         for n in self.storage.open_notes():
             self.open_note(n.id)
         if self.settings.start_at_login:

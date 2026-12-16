@@ -165,3 +165,22 @@ def test_snippet_single_click_pastes_formatted_text_into_active_app(ctl, monkeyp
     assert sent == ["paste"]
     mime = QGuiApplication.clipboard().mimeData()
     assert "Saygılarımla" in mime.text() and "<b>Saygılarımla</b>" in mime.html()
+
+
+def test_empty_notes_are_not_restored_or_kept(ctl, qapp):
+    import time as _t
+    from clipdesk.models import Note
+    st = ctl.storage
+    empty_open = st.save_note(Note(id=None, is_open=True))
+    alarm_only = st.save_note(Note(id=None, remind_at=_t.time() + 3600))
+    real_open = st.save_note(Note(id=None, title="Dolu", is_open=True))
+    assert st.purge_empty_notes() == 1
+    assert st.get_note(empty_open) is None and st.get_note(alarm_only) and st.get_note(real_open)
+    ctl.new_note()                                   # yazmadan kapatılan yeni not iz bırakmaz
+    nid = next(iter(ctl.note_windows))
+    ctl.note_windows[nid].close()
+    qapp.processEvents()
+    assert st.get_note(nid) is None
+    ctl.open_note(real_open)
+    ctl.note_windows[real_open].close()
+    assert st.get_note(real_open) is not None and not st.get_note(real_open).is_open
