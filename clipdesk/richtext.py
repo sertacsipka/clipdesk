@@ -29,7 +29,7 @@ _LIST_STYLE = {QTextListFormat.ListDisc: ("ul", "disc"), QTextListFormat.ListCir
 
 def _esc(text: str) -> str:
     # Qt paragraf içi satır sonunu U+2028 olarak tutar
-    return _html.escape(text, quote=False).replace(" ", "<br>").replace(" ", "<br>").replace("\t", "&#9;")
+    return _html.escape(text, quote=False).replace("\u2028", "<br>").replace(" ", "<br>").replace("\t", "&#9;")
 
 
 def _color(c: QColor) -> str:
@@ -314,3 +314,101 @@ def has_rich_content(doc: QTextDocument) -> bool:
                     or fmt.hasProperty(QTextFormat.FontFamilies)):
                 return True
     return False
+
+
+def tsv_to_html(text: str, family: str = "Arial", pt: float = 11.0) -> str:
+    """Excel'den kopyalanmış, sekmelerle ayrılmış düz metni tabloya çevirir; tablo değilse "" döndürür.
+
+    Biçimi olmadan gelen tablolar (ör. eski dışa aktarımlar) düzenleyicide sütunları kaymadan görünsün ve
+    Word/Outlook'a tablo olarak yapıştırılsın diye. Excel'in tırnak içindeki çok satırlı hücreleri desteklenir.
+    Başlık satırlarındaki (ilk dolu satırdan önce) boş hücreler, Excel'deki birleştirilmiş hücreler gibi
+    soldaki dolu hücreye katılır.
+    """
+    import csv
+    import io
+    if "\t" not in text:
+        return ""
+    body = text.rstrip("\n")
+    try:
+        rows = list(csv.reader(io.StringIO(body), delimiter="\t", quotechar='"'))
+    except csv.Error:
+        rows = [ln.split("\t") for ln in body.split("\n")]
+    while rows and not any(c.strip() for c in rows[0]):
+        rows.pop(0)
+    while rows and not any(c.strip() for c in rows[-1]):
+        rows.pop()
+    if sum(1 for r in rows if sum(1 for c in r if c.strip()) >= 2) < 2:
+        return ""
+    ncol = max(len(r) for r in rows)
+    rows = [r + [""] * (ncol - len(r)) for r in rows]
+    while ncol > 1 and all(not r[ncol - 1].strip() for r in rows):     # sondaki boş sütunlar
+        ncol -= 1
+        rows = [r[:ncol] for r in rows]
+    first_full = next((i for i, r in enumerate(rows) if all(c.strip() for c in r)), len(rows))
+    font = f"font-family:'{family}',sans-serif;font-size:{pt:g}pt"
+    cell = f"border:1px solid #BFBFBF;padding:2px 6px;vertical-align:top;{font}"
+    out = [f'<table border="1" cellspacing="0" cellpadding="0" style="border-collapse:collapse;{font}">']
+    plain = f"padding:2px 6px;vertical-align:top;{font}"
+    for i, r in enumerate(rows):
+        out.append("<tr>")
+        filled = [c for c in r if c.strip()]
+        if i > first_full and (not filled or (len(filled) == 1 and r[0].strip())):
+            # tablonun altındaki not ve boş satırlar: tüm genişlikte, kenarlıksız
+            content = "<br>".join(_html.escape(x) for x in r[0].strip().split("\n")) or "&nbsp;"
+            out.append(f'<td colspan="{ncol}" style="{plain}">{content}</td></tr>')
+            continue
+        j = 0
+        while j < ncol:
+            span = 1
+            if i < first_full and r[j].strip():
+                while j + span < ncol and not r[j + span].strip():
+                    span += 1
+            content = "<br>".join(_html.escape(x) for x in r[j].strip().split("\n")) or "&nbsp;"
+            weight = ";font-weight:bold" if i < first_full or i == first_full and first_full < len(rows) - 1 \
+                and not any(ch.isdigit() for ch in "".join(r)) else ""
+            attr = f' colspan="{span}"' if span > 1 else ""
+            nowrap = ";white-space:nowrap" if i >= first_full else ""     # veri hücreleri bölünmesin
+            out.append(f'<td{attr} style="{cell}{weight}{nowrap}">{content}</td>')
+            j += span
+        out.append("</tr>")
+    out.append("</table>")
+    return "<html><body><!--StartFragment-->" + "".join(out) + "<!--EndFragment--></body></html>"
+
+
+def document_to_plain(doc: QTextDocument) -> str:
+    """Belgenin düz metni; tablolar Excel'in anladığı gibi sekme ve satır sonlarıyla yazılır.
+
+    (QTextDocument.toPlainText tablo hücrelerini alt alta dizer; Excel'e yapıştırınca sütunlar kaybolurdu.)
+    """
+    lines: List[str] = []
+
+    def cell_text(cell) -> str:
+        parts, it = [], cell.begin()
+        while not it.atEnd():
+            if it.currentBlock().isValid():
+                parts.append(it.currentBlock().text())
+            it += 1
+        t = "\n".join(parts).replace("\u2028", "\n").strip()
+        return f'"{t.replace(chr(34), chr(34) * 2)}"' if "\n" in t else t
+
+    def walk(frame):
+        it = frame.begin()
+        while not it.atEnd():
+            child = it.currentFrame()
+            if isinstance(child, QTextTable):
+                for r in range(child.rows()):
+                    row = []
+                    for c in range(child.columns()):
+                        cell = child.cellAt(r, c)
+                        row.append(cell_text(cell) if cell.row() == r and cell.column() == c else "")
+                    lines.append("\t".join(row))
+            elif child is not None:
+                walk(child)
+            else:
+                lines.append(it.currentBlock().text())
+            it += 1
+
+    if not any(isinstance(f, QTextTable) for f in doc.rootFrame().childFrames()):
+        return doc.toPlainText()                    # tablosuz belgede Qt'nin kendi çıktısı
+    walk(doc.rootFrame())
+    return "\n".join(lines).replace("\u2028", "\n").strip("\n")   # tablonun önündeki/arkasındaki boş blok

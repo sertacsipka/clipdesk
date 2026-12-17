@@ -176,5 +176,10 @@ def snippets_from_json(raw: str):
         if isinstance(html, str) and html.strip() and len(html) <= 10 * 1024 * 1024:
             from .security import sanitize_html
             vals["html"] = sanitize_html(html)
+        else:
+            from .richtext import tsv_to_html
+            table = tsv_to_html(vals["text"])          # Excel'den kopyalanmış biçimsiz tablo
+            if table:
+                vals["html"] = table
         out.append(vals)
     return out

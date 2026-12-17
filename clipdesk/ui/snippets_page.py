@@ -196,7 +196,7 @@ class SnippetsPage(QWidget):
         for s in all_snips:
             if self.tag_filter and self.tag_filter.casefold() not in (t.casefold() for t in s.tag_list()):
                 continue
-            title = s.title or s.text.strip().split("\n", 1)[0][:60] or "(konusuz)"
+            title = s.title or s.text.strip().lstrip('"').split("\n", 1)[0].strip()[:60] or "(konusuz)"
             sub = " · ".join(x for x in (" ".join(s.tag_list()), s.abbreviation) if x)
             if not s.title:
                 sub = ("konu yok · " + sub) if sub else "konu yok"
@@ -225,9 +225,14 @@ class SnippetsPage(QWidget):
         self.ed_title.setText(s.title)
         self.ed_abbr.setText(s.abbreviation)
         self.ed_tags.setText(" ".join(s.tag_list()))
+        from ..richtext import tsv_to_html
+        table = "" if s.html else tsv_to_html(s.text)
         if s.html:
             self.ed_text.set_html(s.html)
             self._raw = (s.html, dict(s.formats))
+        elif table:
+            self.ed_text.set_html(table)                # biçimsiz Excel tablosu sütunları kaymadan görünsün
+            self._raw = None
         else:
             self.ed_text.set_plain(s.text)
             self._raw = None

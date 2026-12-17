@@ -172,7 +172,8 @@ class RichEditor(QWidget):
         return self.edit.document()
 
     def plain_text(self) -> str:
-        return self.edit.toPlainText()
+        from ..richtext import document_to_plain
+        return document_to_plain(self.edit.document())     # tablolar sekmeyle: Excel'e sütun sütun gider
 
     def setPlaceholderText(self, text: str):
         self.edit.setPlaceholderText(text)

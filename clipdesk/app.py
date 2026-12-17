@@ -639,7 +639,11 @@ class Controller(QObject):
         import html as _html
         clip = self.clipboard_text()
         text = actions.expand_placeholders(snip.text, clip)
-        html = actions.expand_placeholders(snip.html, _html.escape(clip)) if snip.html else ""
+        source = snip.html
+        if not source:
+            from .richtext import tsv_to_html
+            source = tsv_to_html(snip.text)            # biçimsiz Excel tablosu: tablo olarak yapıştır
+        html = actions.expand_placeholders(source, _html.escape(clip)) if source else ""
         if values:
             text = actions.fill_fields(text, values)
             if html:
