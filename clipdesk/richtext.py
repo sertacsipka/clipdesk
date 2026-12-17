@@ -11,12 +11,13 @@ Windows'ta CF_HTML başlığı (StartHTML/StartFragment ofsetleri) Qt tarafında
 from __future__ import annotations
 
 import base64
+import re
 import html as _html
 from typing import List
 
 from PySide6.QtCore import QBuffer, QByteArray, QIODevice, Qt, QUrl
 from PySide6.QtGui import (QColor, QFont, QImage, QTextBlock, QTextCharFormat, QTextDocument, QTextFormat,
-                           QTextLength, QTextListFormat, QTextTable)
+                           QTextFrameFormat, QTextLength, QTextListFormat, QTextTable)
 
 _ALIGN = {Qt.AlignLeft: "left", Qt.AlignRight: "right", Qt.AlignHCenter: "center", Qt.AlignJustify: "justify"}
 _VALIGN = {QTextCharFormat.AlignTop: "top", QTextCharFormat.AlignMiddle: "middle",
@@ -30,6 +31,25 @@ _LIST_STYLE = {QTextListFormat.ListDisc: ("ul", "disc"), QTextListFormat.ListCir
 def _esc(text: str) -> str:
     # Qt paragraf içi satır sonunu U+2028 olarak tutar
     return _html.escape(text, quote=False).replace("\u2028", "<br>").replace(" ", "<br>").replace("\t", "&#9;")
+
+
+_BORDER_CSS = {QTextFrameFormat.BorderStyle_Solid: "solid", QTextFrameFormat.BorderStyle_Dashed: "dashed",
+               QTextFrameFormat.BorderStyle_Dotted: "dotted", QTextFrameFormat.BorderStyle_Double: "double"}
+
+
+def _cell_borders(cf) -> List[str]:
+    """Hücrenin kendi kenarlıkları (Qt 5.14+): border-top/right/bottom/left."""
+    out = []
+    for side, width, style, brush in (
+            ("top", cf.topBorder(), cf.topBorderStyle(), cf.topBorderBrush()),
+            ("right", cf.rightBorder(), cf.rightBorderStyle(), cf.rightBorderBrush()),
+            ("bottom", cf.bottomBorder(), cf.bottomBorderStyle(), cf.bottomBorderBrush()),
+            ("left", cf.leftBorder(), cf.leftBorderStyle(), cf.leftBorderBrush())):
+        kind = _BORDER_CSS.get(style)
+        if kind and width > 0:
+            color = _color(brush.color()) if brush.style() != Qt.NoBrush else "#000000"
+            out.append(f"border-{side}:{width:g}px {kind} {color}")
+    return out
 
 
 def _color(c: QColor) -> str:
@@ -202,7 +222,10 @@ class EmailHtmlWriter:
                 if widths[c] and cell.columnSpan() == 1:
                     attrs.append(f'width="{widths[c]}"')
                 css = [f"padding:{pad:g}px"]
-                if border > 0:
+                sides = _cell_borders(cf)
+                if sides:
+                    css += sides                                 # Excel'deki gibi hücre hücre çizgiler
+                elif border > 0:
                     css.append(f"border:{border:g}px solid {bcolor}")
                 bg = cf.background()
                 if bg.style() != Qt.NoBrush:
@@ -412,3 +435,36 @@ def document_to_plain(doc: QTextDocument) -> str:
         return doc.toPlainText()                    # tablosuz belgede Qt'nin kendi çıktısı
     walk(doc.rootFrame())
     return "\n".join(lines).replace("\u2028", "\n").strip("\n")   # tablonun önündeki/arkasındaki boş blok
+
+
+_BORDER_PT = re.compile(r"(border(?:-(?:top|right|bottom|left))?\s*:\s*)(\d*\.?\d+)pt", re.I)
+
+
+def _fix_css(css: str) -> str:
+    """Qt'nin anlamadığı Office CSS'ini düzeltir: .5pt çizgi → 1px, windowtext → siyah, mso-* atılır."""
+    css = re.sub(r"\bwindowtext\b", "#000000", css, flags=re.I)
+    # Tek kenar "none" (Excel komşu hücrede yazar) satır içi stilde Qt'de hücrenin tüm çizgilerini siliyordu;
+    # birleşik kenarlıkta çizgiyi komşu hücre zaten çizer.
+    css = re.sub(r"border-(?:top|right|bottom|left)\s*:\s*none\s*;?", "", css, flags=re.I)
+    css = _BORDER_PT.sub(lambda m: f"{m.group(1)}{max(1, round(float(m.group(2)) * 4 / 3))}px", css)
+    return re.sub(r"mso-[\w-]+\s*:[^;}\"']*;?", "", css, flags=re.I)
+
+
+def normalize_office_html(source: str) -> str:
+    """Excel/Word panosundaki HTML'i Qt'nin doğru göstereceği hale getirir (hücre çizgileri, renkler).
+
+    Excel'in <style> bloğu <!-- --> içinde gelir, "\\," gibi kaçışlı kurallar içerir, çizgileri .5pt ile yazar
+    ve <!--StartFragment--> işaretini tablonun içine koyar; Qt bunlarda stilleri ya da çizgileri yok sayıyordu.
+    """
+    if not source:
+        return source
+
+    def style_block(m):
+        css = re.sub(r"<!--|-->", " ", m.group(2))
+        css = re.sub(r"[^{}]*\{[^{}]*\\[^{}]*\}", " ", css)          # kaçışlı (\,) kurallar ayrıştırıcıyı bozuyor
+        return m.group(1) + _fix_css(css) + m.group(3)
+
+    out = re.sub(r"(<style[^>]*>)(.*?)(</style>)", style_block, source, flags=re.I | re.S)
+    # Excel <!--StartFragment--> işaretini tablonun içine koyar; Qt o zaman ilk hücrelerin biçimini atıyordu.
+    out = re.sub(r"<!--.*?-->", "", out, flags=re.S)
+    return re.sub(r"(style\s*=\s*)(\"[^\"]*\"|'[^']*')", lambda m: m.group(1) + _fix_css(m.group(2)), out, flags=re.I)

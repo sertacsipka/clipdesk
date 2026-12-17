@@ -156,8 +156,9 @@ class RichEditor(QWidget):
 
     # ------------------------------------------------------------------ içerik
     def set_html(self, html: str):
+        from ..richtext import normalize_office_html
         self._loading = True
-        self.edit.setHtml(html)
+        self.edit.setHtml(normalize_office_html(html))      # Excel/Word çizgileri ve renkleri doğru okunsun
         self._loading = False
 
     def set_plain(self, text: str):
