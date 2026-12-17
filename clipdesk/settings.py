@@ -46,7 +46,7 @@ DEFAULT_EXCLUDED_APPS = [
     "WindowsTerminal", "cmd", "powershell", "pwsh", "mstsc",
 ]
 
-SETTINGS_VERSION = 2
+SETTINGS_VERSION = 3
 
 BROWSERS = ["chrome", "msedge", "firefox", "brave", "opera", "vivaldi", "arc", "iexplore", "Safari", "Google Chrome",
             "Microsoft Edge"]
@@ -65,7 +65,7 @@ class Settings:
     max_image_mb: int = 8
     restore_clipboard_after_paste: bool = True
     keep_panel_open_after_paste: bool = sys.platform == "win32"   # tek tıkla yapıştırınca panel açık kalsın
-    snippet_single_click_paste: bool = True    # hazır metin başlığına tek tık = yapıştır (düzenleme ayrı düğmeyle)
+    snippet_single_click_paste: bool = sys.platform == "win32"   # tek tık = yapıştır; macOS'ta tek tık açar, çift tık yapıştırır
     update_check_enabled: bool = False         # GitHub'da yeni sürüm denetimi (ağ; açık rıza)
     last_update_check: int = 0
     update_hint_shown: bool = False            # denetim kapalıysa bir kez "açmak ister misin" hatırlatması
@@ -167,6 +167,9 @@ class Settings:
             # Eski varsayılan ⇧⌘V macOS'ta "biçimsiz yapıştır" ile çakışıyordu; kullanıcı değiştirmediyse yenisine geç.
             if IS_MAC and self.hotkeys.get("panel") == "Ctrl+Shift+V":
                 self.hotkeys["panel"] = default_hotkeys()["panel"]
+        if version < 3 and IS_MAC:
+            # macOS'ta listede gezinirken her tıklama yapıştırıp paneli kapatıp açıyordu: tek tık artık açar.
+            self.snippet_single_click_paste = False
         self.settings_version = SETTINGS_VERSION
         return self
 

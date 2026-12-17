@@ -128,7 +128,30 @@ _ALLOWED_TAGS = {
     "table", "thead", "tbody", "tr", "td", "th", "hr", "font",
 }
 _DROP_WITH_CONTENT = {"script", "style", "iframe", "object", "embed", "noscript", "template", "svg", "math", "head", "title"}
-_ALLOWED_ATTRS = {"href", "colspan", "rowspan", "align", "color", "style"}
+_ALLOWED_ATTRS = {"href", "colspan", "rowspan", "align", "valign", "color", "style", "bgcolor", "width"}
+_CSS_RULE = re.compile(r"([^{}]+)\{([^{}]*)\}")
+_CSS_KEEP = re.compile(r"^(color|background(-color)?|font-(weight|style|size|family)|text-(align|decoration)|"
+                       r"vertical-align|white-space|border(-(top|right|bottom|left))?|padding(-\w+)?|width)$", re.I)
+
+
+def _style_rules(css: str) -> dict:
+    """Excel/Word panosundaki <style> kurallarından basit seçicileri (td, .xl65, td.xl65) çıkarır."""
+    css = re.sub(r"/\*.*?\*/|<!--|-->", " ", css, flags=re.S)
+    rules = {}
+    for sel, body in _CSS_RULE.findall(css):
+        decls = []
+        for d in body.split(";"):
+            if ":" in d:
+                k, v = (x.strip() for x in d.split(":", 1))
+                if _CSS_KEEP.match(k) and v and not _STYLE_BAD.search(v):
+                    decls.append(f"{k.lower()}:{v}")
+        if not decls:
+            continue
+        for one in sel.split(","):
+            one = one.strip().lower()
+            if re.fullmatch(r"[a-z0-9]*(\.[\w-]+)?", one) and one:
+                rules.setdefault(one, []).extend(decls)
+    return rules
 _SAFE_URL = re.compile(r"^(https?:|mailto:|tel:|#)", re.I)
 _STYLE_BAD = re.compile(r"(url\s*\(|expression\s*\(|@import|behavior\s*:)", re.I)
 
@@ -138,14 +161,27 @@ class _Sanitizer(HTMLParser):
         super().__init__(convert_charrefs=True)
         self.out = []
         self.skip_depth = 0
+        self.rules = {}
+        self._in_style = False
 
     def handle_starttag(self, tag, attrs):
+        if tag == "style":
+            self._in_style = True
         if tag in _DROP_WITH_CONTENT:
             self.skip_depth += 1
             return
         if self.skip_depth or tag not in _ALLOWED_TAGS:
             return
         clean = []
+        # Sınıfla verilen biçim (Excel'in .xl65 hücre renkleri) satır içi stile taşınır; sınıf adı atılır.
+        classes = next(((v or "").split() for k, v in attrs if (k or "").lower() == "class"), [])
+        inherited = list(self.rules.get(tag, []))
+        for c in classes:
+            inherited += self.rules.get("." + c.lower(), []) + self.rules.get(f"{tag}.{c.lower()}", [])
+        if inherited:
+            own = next((v or "" for k, v in attrs if (k or "").lower() == "style"), "")
+            attrs = [(k, v) for k, v in attrs if (k or "").lower() != "style"]
+            attrs.append(("style", ";".join(inherited) + (";" + own if own else "")))
         for k, v in attrs:
             k = (k or "").lower()
             v = v or ""
@@ -163,6 +199,8 @@ class _Sanitizer(HTMLParser):
             self.out.append(f"<{tag}>")
 
     def handle_endtag(self, tag):
+        if tag == "style":
+            self._in_style = False
         if tag in _DROP_WITH_CONTENT:
             self.skip_depth = max(0, self.skip_depth - 1)
             return
@@ -170,6 +208,9 @@ class _Sanitizer(HTMLParser):
             self.out.append(f"</{tag}>")
 
     def handle_data(self, data):
+        if self._in_style:
+            self.rules.update({k: self.rules.get(k, []) + v for k, v in _style_rules(data).items()})
+            return
         if not self.skip_depth:
             self.out.append(escape(data, quote=False))
 

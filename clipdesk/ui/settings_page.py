@@ -199,7 +199,7 @@ class SettingsPage(QWidget):
                       "çevirir; kapalıyken yalnız sistem tepsisinde kalır.", self.t_bubble),
             self._row("Yapıştırınca panel açık kalsın", "Hazır metin ya da panodan tek tıkla yapıştırınca panel "
                       "kapanmaz; Windows'ta panele tıklamak yazdığın uygulamanın odağını çalmaz.", self.t_keep_open),
-            self._row("Hazır metinde tek tık yapıştırır", "Kapalıyken tıklamak metni düzenlemek için açar.",
+            self._row("Hazır metinde tek tık yapıştırır", "Kapalıyken tek tık metni açar, çift tık yapıştırır.",
                       self.t_single),
             self._row("Tekere çift tık: ekran görüntüsü menüsü", "Fare tekerine (orta tuş) hızlıca iki kez basınca "
                       "imlecin yanında ekran görüntüsü ve metin okuma menüsü açılır. Yalnız fare tıklamaları izlenir.",

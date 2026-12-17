@@ -78,11 +78,13 @@ class SnippetsPage(QWidget):
         self.list.model().rowsMoved.connect(self._rows_moved)
         self.list.currentItemChanged.connect(lambda cur, _prev: self._load(cur))
         self.list.itemClicked.connect(self._item_clicked)
+        self.list.itemDoubleClicked.connect(self._paste_item)     # her iki kipte: çift tık yapıştırır
         self.list.itemActivated.connect(lambda it: self._paste_item(it))     # Enter
         self.btn_mode = QPushButton(icons.icon("edit", p.text), "")
         self.btn_mode.setCheckable(True)
         self.btn_mode.setToolTip("Düzenleme modu: açıkken tıklamak metni düzenlemek için açar, kapalıyken yapıştırır")
         self.btn_mode.toggled.connect(self._mode_changed)
+        self.btn_mode.clicked.connect(self._remember_mode)          # yalnız kullanıcı tıklayınca kalıcı
         self.btn_new = QPushButton(icons.icon("plus", p.text), "")
         self.btn_new.setToolTip("Yeni hazır metin")
         self.btn_new.clicked.connect(self.new)
@@ -161,8 +163,13 @@ class SnippetsPage(QWidget):
 
     # ------------------------------------------------------------------ tek tık / sıralama
     def _mode_changed(self, editing: bool):
-        self.mode_hint.setText("Düzenleme modu: tıkladığın metin sağda açılır." if editing else
+        self.mode_hint.setText("Tek tık: metni sağda açar · çift tık: yapıştırır · sürükle: sırala" if editing else
                                "Tek tık: yapıştırır · sürükle: sırala · düzenlemek için kalem düğmesi")
+
+    def _remember_mode(self, editing: bool):
+        if self.ctl.settings.snippet_single_click_paste == editing:     # kalem düğmesi seçimi kalıcı olsun
+            self.ctl.settings.snippet_single_click_paste = not editing
+            self.ctl.save_settings()
 
     def _item_clicked(self, item):
         if not self.btn_mode.isChecked():

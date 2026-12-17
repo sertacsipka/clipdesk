@@ -150,10 +150,11 @@ def test_snippet_single_click_pastes_formatted_text_into_active_app(ctl, monkeyp
     sent = []
     monkeypatch.setattr(ctl.platform, "send_paste", lambda: sent.append("paste") or True)
     monkeypatch.setattr(ctl.platform, "modifiers_down", lambda: False)
+    ctl.settings.snippet_single_click_paste = True        # Windows varsayılanı (macOS'ta tek tık açar)
     ctl.show_panel("snippets")
     page = ctl.panel.pages["snippets"]
     ctl.signals.snippets_changed.emit()
-    assert not page.btn_mode.isChecked()                 # varsayılan: tek tık yapıştırır
+    assert not page.btn_mode.isChecked()                 # tek tık yapıştırır kipi
     from PySide6.QtGui import QGuiApplication
     page._item_clicked(page.list.item(0))
     from PySide6.QtCore import QElapsedTimer
