@@ -6,11 +6,11 @@ requires-python = ">=3.9"
 dependencies = [
     "PySide6-Essentials==6.10.3",
     "cryptography==51.0.1",
-    "pyobjc-core==11.1; sys_platform == 'darwin'",
-    "pyobjc-framework-Cocoa==11.1; sys_platform == 'darwin'",
-    "pyobjc-framework-Quartz==11.1; sys_platform == 'darwin'",
-    "pyobjc-framework-Vision==11.1; sys_platform == 'darwin'",
-    "pyobjc-framework-Security==11.1; sys_platform == 'darwin'",
+    "pyobjc-core==12.2.2; sys_platform == 'darwin'",
+    "pyobjc-framework-Cocoa==12.2.2; sys_platform == 'darwin'",
+    "pyobjc-framework-Quartz==12.2.2; sys_platform == 'darwin'",
+    "pyobjc-framework-Vision==12.2.2; sys_platform == 'darwin'",
+    "pyobjc-framework-Security==12.2.2; sys_platform == 'darwin'",
 ]
 # Not: Dağıtım için tam ve özet doğrulamalı liste requirements.lock dosyasındadır.
 
